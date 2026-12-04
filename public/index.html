@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NavisEagles</title>
+  <link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="https://developer.api.autodesk.com/modelderivative/v2/viewers/__VIEWER_VERSION__/style.min.css">
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="https://developer.api.autodesk.com/modelderivative/v2/viewers/__VIEWER_VERSION__/viewer3D.min.js"></script>
+</head>
+<body data-screen="home">
+  <header class="appbar">
+    <button class="logo" id="logo" title="Projects"><img src="/img/favicon.svg" alt="">NavisEagles</button>
+    <button class="project-name" id="projectName" title="Click to rename"></button>
+    <span class="grow"></span>
+    <div class="quickfind ws-only">
+      <span class="ic" style="--i:url('/vendor/icons/search.svg')"></span>
+      <input id="quickFind" placeholder="Quick find (Ctrl+F)…" autocomplete="off">
+    </div>
+    <button class="appbar-btn" id="helpBtn" title="Shortcuts & help"><span class="ic" style="--i:url('/vendor/icons/circle-help.svg')"></span></button>
+    <button class="appbar-btn" id="userBtn" title="Settings"></button>
+  </header>
+
+  <section id="login" class="screen hidden"></section>
+
+  <section id="home" class="screen hidden"></section>
+
+  <section id="workspace" class="screen hidden">
+    <nav class="ribbon">
+      <div class="ribbon-tabs" id="ribbonTabs"></div>
+      <div class="ribbon-body" id="ribbonBody"></div>
+    </nav>
+    <div class="work">
+      <aside class="dock left" id="leftDock">
+        <div class="dock-tabs">
+          <button data-tab="project" title="Models in this project"><span class="ic" style="--i:url('/vendor/icons/layers.svg')"></span>Models</button>
+          <button data-tab="tree" title="Selection Tree"><span class="ic" style="--i:url('/vendor/icons/list-tree.svg')"></span>Tree</button>
+          <button data-tab="sets" title="Find Items, Selection & Search Sets"><span class="ic" style="--i:url('/vendor/icons/boxes.svg')"></span>Sets</button>
+          <button data-tab="viewpoints" title="Saved Viewpoints & Comments"><span class="ic" style="--i:url('/vendor/icons/message-square.svg')"></span>Review</button>
+        </div>
+        <div class="dock-pane" data-pane="project" id="projectPane"></div>
+        <div class="dock-pane" data-pane="tree" id="treePane"></div>
+        <div class="dock-pane" data-pane="sets" id="setsPane"></div>
+        <div class="dock-pane" data-pane="viewpoints" id="viewpointsPane"></div>
+        <div class="dock-resizer"></div>
+      </aside>
+      <main class="viewer-wrap">
+        <div id="viewer"></div>
+        <div id="tagLayer" class="tag-layer"></div>
+        <div id="modeBanner" class="mode-banner hidden"></div>
+        <div id="redlineBar" class="redline-bar hidden"></div>
+        <div id="emptyState" class="viewer-empty hidden"></div>
+      </main>
+      <aside class="dock right" id="rightDock">
+        <div class="dock-title"><span class="ic" style="--i:url('/vendor/icons/sliders-horizontal.svg')"></span>Properties</div>
+        <div id="propsPane" class="dock-pane on"></div>
+        <div class="dock-resizer"></div>
+      </aside>
+    </div>
+    <footer class="statusbar" id="statusbar"></footer>
+  </section>
+
+  <div id="modalRoot"></div>
+  <div id="toasts"></div>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
