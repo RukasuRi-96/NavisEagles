@@ -4,11 +4,32 @@ public enum ClashStatus { New = 0, Active = 1, Reviewed = 2, Approved = 3, Resol
 
 public sealed record ClashComment(string Author, string Body, DateTime? Time, uint Status, uint Id);
 
-/// <summary>A saved camera. Position in metres; rotation quaternion (x, y, z, w); the camera looks down its local -Z axis with +Y up.</summary>
-public sealed record Viewpoint(double[] Position, double[] Rotation, double FieldOfView)
+public enum Projection { Perspective, Orthographic }
+
+/// <summary>
+/// A saved Navisworks camera. Position in metres; rotation quaternion (x, y, z, w); the camera looks
+/// down its local -Z axis with +Y up. <see cref="HeightField"/> is the vertical field of view in radians
+/// for a perspective camera and the height of the view in metres for an orthographic one.
+/// Redlines are stored in the camera's own x/y coordinates (see <see cref="Views.Redline"/>).
+/// </summary>
+public sealed record Viewpoint(double[] Position, double[] Rotation, double AspectRatio, double HeightField, double Near, double Far)
 {
+    /// <summary>
+    /// The file has no flag for this that we know of. Perspective cameras store an angle (under π)
+    /// and automatic clipping distances whose ratio is large; orthographic ones store a height.
+    /// </summary>
+    public Projection Projection =>
+        HeightField is > 0 and < 3.0 && Near > 0 && Far > 50 * Near ? Projection.Perspective : Projection.Orthographic;
+
+    /// <summary>Vertical field of view in radians; for an orthographic camera, an equivalent 45°.</summary>
+    public double FieldOfView => Projection == Projection.Perspective ? HeightField : Math.PI / 4;
+
+    /// <summary>Height of the view in metres (orthographic cameras); 0 for perspective ones.</summary>
+    public double ViewHeight => Projection == Projection.Orthographic ? HeightField : 0;
+
     public double[] Direction => Rotate(0, 0, -1);
     public double[] Up => Rotate(0, 1, 0);
+    public double[] Right => Rotate(1, 0, 0);
 
     double[] Rotate(double vx, double vy, double vz)
     {

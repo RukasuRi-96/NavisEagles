@@ -227,14 +227,15 @@ public sealed class ClashReader
         if (cls != 1) throw new InvalidDataException($"Unknown viewpoint class 0x{cls:x} at 0x{r.Pos - 4:x}.");
         var pos = r.F64s(3);
         var quat = r.F64s(4);
-        double fov = r.F64();
-        r.F64s(3); r.F64s(2); r.F64s(4);
+        double aspect = r.F64();
+        var hf = r.F64s(3);   // field of view or height, near, far
+        r.F64s(2); r.F64s(4);
         r.Str();
         r.F64s(4);
         r.U32();
         r.F64s(8);
         for (int i = 0; i < 4; i++) r.U32();
-        var vp = new Viewpoint(pos, quat, fov);
+        var vp = new Viewpoint(pos, quat, aspect, hf[0], hf[1], hf[2]);
         viewpoints[tag] = vp;
         return vp;
     }

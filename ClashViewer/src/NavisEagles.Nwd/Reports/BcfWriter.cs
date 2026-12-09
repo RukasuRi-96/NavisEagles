@@ -137,6 +137,18 @@ public static class BcfWriter
         if (r.Viewpoint is { } vp)
         {
             pos = vp.Position; dir = vp.Direction; up = vp.Up;
+            if (vp.Projection == Projection.Orthographic)
+            {
+                // BCF: ViewToWorldScale is the vertical extent of the view in metres
+                w.WriteStartElement("OrthogonalCamera");
+                Vec(w, "CameraViewPoint", pos);
+                Vec(w, "CameraDirection", dir);
+                Vec(w, "CameraUpVector", up);
+                w.WriteElementString("ViewToWorldScale", vp.ViewHeight.ToString("0.###", Inv));
+                w.WriteEndElement();
+                w.WriteEndElement();
+                return;
+            }
             fov = Math.Clamp(vp.FieldOfView * 180 / Math.PI, 1, 160);
         }
         else

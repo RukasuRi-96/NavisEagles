@@ -2,6 +2,7 @@ using System.Diagnostics;
 using NavisEagles.Nwd.Clash;
 using NavisEagles.Nwd.Container;
 using NavisEagles.Nwd.Model;
+using NavisEagles.Nwd.Views;
 
 namespace NavisEagles.Nwd;
 
@@ -44,6 +45,7 @@ public sealed class NwdDocument : IDisposable
     public string Path { get; }
     public NwdContainer Container { get; }
     public ClashData Clashes { get; private set; } = new();
+    public SavedViews Views { get; private set; } = SavedViews.Empty;
     public Hierarchy Tree { get; private set; } = null!;
     public PropertyStore? Properties { get; private set; }
     public Fragments? Fragments { get; private set; }
@@ -78,6 +80,14 @@ public sealed class NwdDocument : IDisposable
         if (clashEntry != null) Clashes = ClashReader.Read(Container.ReadAll(clashEntry));
         else Warnings.Add("This file has no Clash Detective data.");
         Mark("clashes");
+
+        var viewsEntry = Container.Find("LcOpSavedViewsElement");
+        if (viewsEntry != null)
+        {
+            Views = SavedViews.Read(Container.ReadAll(viewsEntry));
+            if (Views.Warning != null) Warnings.Add(Views.Warning);
+        }
+        Mark("views");
 
         progress?.Report(new("Reading the selection tree", 0.08));
         var treeEntry = Container.Find("LcOpNwdLogicalHierarchy") ?? throw new InvalidDataException("The file has no selection tree.");
