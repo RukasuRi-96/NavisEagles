@@ -151,6 +151,28 @@ public sealed class UpdaterTests : IDisposable
     }
 
     [Fact]
+    public async Task StartUpCheckReusesARecentAnswer()
+    {
+        var zip = Package("0.3.0");
+        Publish(zip, Convert.ToHexStringLower(SHA256.HashData(zip)), shaFile: false);
+        Assert.Single(await Make().CheckAsync(CancellationToken.None));
+        files.Remove("/repos/team/tool/releases");            // GitHub now answers "no releases"
+
+        var u = Make();
+        u.BeginCheck(allowCached: true);                      // uses the saved answer, without asking GitHub
+        Assert.Equal(UpdateState.Available, u.State);
+        Assert.Equal(new Version(0, 3, 0), u.Latest!.Version);
+
+        u.BeginCheck();                                       // the Update button always asks GitHub
+        for (int i = 0; i < 100 && u.State == UpdateState.Checking; i++) await Task.Delay(50);
+        Assert.Equal(UpdateState.UpToDate, u.State);
+
+        var newer = new Updater(new Version(0, 3, 0), Path.Combine(root, "staging"), Path.Combine(root, "app"), baseUrl);
+        newer.BeginCheck(allowCached: true);
+        Assert.Equal(UpdateState.UpToDate, newer.State);
+    }
+
+    [Fact]
     public async Task NoReleasesMeansUpToDate()
     {
         var u = Make();

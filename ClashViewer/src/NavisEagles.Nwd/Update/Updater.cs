@@ -57,12 +57,27 @@ public sealed class Updater
 
     public ReleaseInfo? Latest => Newer.FirstOrDefault();
 
-    /// <summary>Start checking in the background (does nothing if a check or download is running).</summary>
-    public void BeginCheck()
+    /// <summary>How long the automatic check at start-up reuses the last answer from GitHub. GitHub allows
+    /// 60 checks an hour from one network address, which an office full of engineers would soon use up.</summary>
+    public static readonly TimeSpan CacheAge = TimeSpan.FromHours(12);
+
+    string CachePath => Path.Combine(stagingRoot, "last-check.json");
+    sealed record CheckCache(DateTime Time, List<ReleaseInfo> Releases);
+
+    /// <summary>Start checking in the background (does nothing if a check or download is running).
+    /// With <paramref name="allowCached"/>, an answer from the last <see cref="CacheAge"/> is used instead.</summary>
+    public void BeginCheck(bool allowCached = false)
     {
         lock (gate)
         {
             if (State is UpdateState.Checking or UpdateState.Downloading) return;
+            if (allowCached && ReadCache() is { } cached)
+            {
+                Newer = cached.Releases.Where(r => r.Version > Current).OrderByDescending(r => r.Version).ToList();
+                LastCheck = cached.Time.ToLocalTime();
+                State = Newer.Count > 0 ? (IsStaged(Newer[0]) ? UpdateState.Ready : UpdateState.Available) : UpdateState.UpToDate;
+                return;
+            }
             State = UpdateState.Checking;
             Error = "";
         }
@@ -162,7 +177,31 @@ public sealed class Updater
             string title = Str(rel, "name");
             list.Add(new ReleaseInfo(v, tag, title.Length > 0 ? title : tag, Str(rel, "body"), published, url, size, sha, shaUrl));
         }
-        return list.OrderByDescending(r => r.Version).ToList();
+        list = list.OrderByDescending(r => r.Version).ToList();
+        WriteCache(list);
+        return list;
+    }
+
+    CheckCache? ReadCache()
+    {
+        try
+        {
+            if (!File.Exists(CachePath)) return null;
+            var c = JsonSerializer.Deserialize<CheckCache>(File.ReadAllBytes(CachePath));
+            var age = DateTime.UtcNow - c!.Time.ToUniversalTime();
+            return age >= TimeSpan.Zero && age < CacheAge && c.Releases != null ? c : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NullReferenceException) { return null; }
+    }
+
+    void WriteCache(List<ReleaseInfo> list)
+    {
+        try
+        {
+            Directory.CreateDirectory(stagingRoot);
+            File.WriteAllBytes(CachePath, JsonSerializer.SerializeToUtf8Bytes(new CheckCache(DateTime.UtcNow, list)));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>Download, verify and unpack a release; returns the folder holding the new ClashViewer.exe.</summary>

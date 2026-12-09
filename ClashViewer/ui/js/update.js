@@ -59,7 +59,7 @@ export class UpdateDialog {
       let s = await getJson('/api/update');
       if (!s.supported) { $('btnUpdate').hidden = true; return; }
       $('btnUpdate').hidden = false;
-      if (s.state === 'idle') s = await postJson('/api/update/check', {});
+      if (s.state === 'idle') s = await postJson('/api/update/check-auto', {});
       for (let i = 0; i < 40 && s.state === 'checking'; i++) {
         await new Promise((r) => setTimeout(r, 500));
         s = await getJson('/api/update');

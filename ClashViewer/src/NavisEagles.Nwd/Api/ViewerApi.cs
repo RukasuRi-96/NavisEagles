@@ -247,6 +247,7 @@ public sealed class ViewerApi : IDisposable
             switch (action)
             {
                 case "check": u.BeginCheck(); break;
+                case "check-auto": u.BeginCheck(allowCached: true); break;   // at start-up: an answer from the last hours will do
                 case "download": u.BeginDownload(); break;
                 case "apply" when u.State == UpdateState.Ready && u.StagedFolder != null && ApplyUpdate != null:
                     ApplyUpdate(u.StagedFolder);
