@@ -143,6 +143,16 @@ public class ContainerTests : IDisposable
         File.WriteAllText(path, "this is a text file\n");
         var e = Assert.Throws<InvalidDataException>(() => NwdContainer.Open(path));
         Assert.Contains("not a Navisworks", e.Message);
+        File.Delete(path);   // fails on Windows if the reader left the file open
+    }
+
+    [Fact]
+    public void RejectsDamagedFilesAndReleasesThem()
+    {
+        string path = Path.Combine(dir, "damaged.nwd");
+        File.WriteAllBytes(path, [.. Encoding.ASCII.GetBytes("#LcUStream-V1.1 test\n"), .. Pattern(500, 4)]);
+        Assert.ThrowsAny<Exception>(() => NwdContainer.Open(path));
+        File.Delete(path);
     }
 
     [Fact]

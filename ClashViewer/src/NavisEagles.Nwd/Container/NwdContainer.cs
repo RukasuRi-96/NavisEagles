@@ -29,21 +29,37 @@ public sealed class NwdContainer : IDisposable
     {
         Path = path;
         handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
-        FileLength = RandomAccess.GetLength(handle);
+        try
+        {
+            FileLength = RandomAccess.GetLength(handle);
+            (Header, TocHeader, Entries) = ReadTableOfContents();
+        }
+        catch
+        {
+            // close the file at once, or Windows keeps it locked after a failed open
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    (string Header, string TocHeader, List<SectionEntry> Entries) ReadTableOfContents()
+    {
+        if (FileLength < 64) throw new InvalidDataException("This is not a Navisworks NWD or NWC file (it is too small).");
 
         var head = ReadBytes(0, (int)Math.Min(256, FileLength));
         int nl = Array.IndexOf(head, (byte)'\n');
         if (nl < 0 || !Encoding.ASCII.GetString(head, 0, Math.Min(nl, 10)).StartsWith("#LcUStream"))
             throw new InvalidDataException("This is not a Navisworks NWD or NWC file (no LcUStream header).");
-        Header = Encoding.ASCII.GetString(head, 0, nl + 1);
+        string header = Encoding.ASCII.GetString(head, 0, nl + 1);
 
-        var tail = ReadBytes(FileLength - Header.Length - 16, 16);
+        var tail = ReadBytes(FileLength - header.Length - 16, 16);
         long tocOff = (long)BinaryPrimitives.ReadUInt64LittleEndian(tail.AsSpan(8));
         if (tocOff <= 0 || tocOff >= FileLength) throw new InvalidDataException("The file's table of contents is missing or damaged.");
-        int tocLen = (int)(FileLength - Header.Length - 16 - tocOff);
+        int tocLen = (int)(FileLength - header.Length - 16 - tocOff);
+        if (tocLen <= 0) throw new InvalidDataException("The file's table of contents is missing or damaged.");
         var tocBytes = ReadBytes(tocOff, tocLen);
         int nl2 = Array.IndexOf(tocBytes, (byte)'\n');
-        TocHeader = Encoding.ASCII.GetString(tocBytes, 0, nl2 + 1);
+        string tocHeader = Encoding.ASCII.GetString(tocBytes, 0, nl2 + 1);
         int z = nl2 + 1;
         while (z + 1 < tocBytes.Length && !(tocBytes[z] == 0x78 && ((0x78 << 8) | tocBytes[z + 1]) % 31 == 0)) z++;
         var toc = Section.Inflate(tocBytes.AsSpan(z));
@@ -51,6 +67,7 @@ public sealed class NwdContainer : IDisposable
         var r = new Reader(new Section(toc), 0);
         r.I32();
         uint count = r.U32();
+        if (count > 1_000_000) throw new InvalidDataException("The file's table of contents is damaged.");
         var list = new List<SectionEntry>((int)count);
         for (int i = 0; i < count; i++)
         {
@@ -61,7 +78,7 @@ public sealed class NwdContainer : IDisposable
             ulong extra = r.U64();
             list.Add(new SectionEntry(name, kind, off, size, extra));
         }
-        Entries = list;
+        return (header, tocHeader, list);
     }
 
     public static NwdContainer Open(string path) => new(path);
