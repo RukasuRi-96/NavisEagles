@@ -1,0 +1,92 @@
+using System.Globalization;
+using NavisEagles.Nwd.Clash;
+
+namespace NavisEagles.Nwd.Reports;
+
+/// <summary>The clash results as rows of text, shared by the Excel, CSV and HTML reports.</summary>
+public static class ClashTable
+{
+    static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    public static readonly string[] Columns =
+    [
+        "Test", "Group", "Clash", "Status", "Distance (mm)", "Level", "Found", "Assigned to", "Approved by", "Approved",
+        "Clash point X (m)", "Clash point Y (m)", "Clash point Z (m)",
+        "Item 1 model", "Item 1 name", "Item 1 category", "Item 1 family", "Item 1 type", "Item 1 Element ID", "Item 1 IFC GUID", "Item 1 layer",
+        "Item 2 model", "Item 2 name", "Item 2 category", "Item 2 family", "Item 2 type", "Item 2 Element ID", "Item 2 IFC GUID", "Item 2 layer",
+        "Comments",
+    ];
+
+    public static string Date(DateTime? d) => d?.ToString("yyyy-MM-dd HH:mm", Inv) ?? "";
+
+    public static string Mm(double metres) => (metres * 1000).ToString("0.0", Inv);
+
+    public static string Level(NwdDocument doc, ClashResult r)
+    {
+        var a = doc.Item(r.Item1.Node).Level;
+        var b = doc.Item(r.Item2.Node).Level;
+        return a.Length > 0 ? a : b;
+    }
+
+    public static string Comments(ClashResult r) =>
+        string.Join("\n", r.Comments.Select(c => $"{Date(c.Time)} {c.Author}: {c.Body}".Trim()));
+
+    public static IEnumerable<string[]> Rows(NwdDocument doc, IEnumerable<ClashResult>? results = null)
+    {
+        foreach (var r in results ?? doc.Clashes.AllResults)
+        {
+            var i1 = doc.Item(r.Item1.Node);
+            var i2 = doc.Item(r.Item2.Node);
+            yield return
+            [
+                r.Test.Name, r.Group?.Name ?? "", r.Name, r.Status.ToString(), Mm(r.Distance), Level(doc, r), Date(r.Found),
+                r.AssignedTo, r.ApprovedBy, Date(r.Approved),
+                r.Point[0].ToString("0.000", Inv), r.Point[1].ToString("0.000", Inv), r.Point[2].ToString("0.000", Inv),
+                i1.Model, i1.Name, i1.Category, i1.Family, i1.TypeName, i1.ElementId, i1.IfcGuid, i1.Layer,
+                i2.Model, i2.Name, i2.Category, i2.Family, i2.TypeName, i2.ElementId, i2.IfcGuid, i2.Layer,
+                Comments(r),
+            ];
+        }
+    }
+
+    public static string[] SummaryColumns => ["Test", "Selection A", "Selection B", "Tolerance (mm)", "Last run", "Total", "New", "Active", "Reviewed", "Approved", "Resolved"];
+
+    public static IEnumerable<string[]> SummaryRows(NwdDocument doc)
+    {
+        foreach (var t in doc.Clashes.Tests)
+        {
+            int C(ClashStatus s) => t.Results.Count(r => r.Status == s);
+            yield return
+            [
+                t.Name, t.SelectionA, t.SelectionB, Mm(t.Tolerance), Date(t.LastRun), t.Results.Count.ToString(Inv),
+                C(ClashStatus.New).ToString(Inv), C(ClashStatus.Active).ToString(Inv), C(ClashStatus.Reviewed).ToString(Inv),
+                C(ClashStatus.Approved).ToString(Inv), C(ClashStatus.Resolved).ToString(Inv),
+            ];
+        }
+    }
+
+    public static byte[] Csv(NwdDocument doc)
+    {
+        var sb = new System.Text.StringBuilder();
+        void Line(IEnumerable<string> cells) => sb.Append(string.Join(",", cells.Select(Quote))).Append("\r\n");
+        Line(Columns);
+        foreach (var row in Rows(doc)) Line(row);
+        var bom = new System.Text.UTF8Encoding(true);
+        return [.. bom.GetPreamble(), .. bom.GetBytes(sb.ToString())];
+    }
+
+    static string Quote(string s) =>
+        s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
+
+    public static byte[] Xlsx(NwdDocument doc)
+    {
+        var x = new XlsxWriter();
+        var summary = new List<string[]> { SummaryColumns };
+        summary.AddRange(SummaryRows(doc));
+        x.AddSheet("Summary", summary, numericColumns: [3, 5, 6, 7, 8, 9, 10]);
+        var rows = new List<string[]> { Columns };
+        rows.AddRange(Rows(doc));
+        x.AddSheet("Clashes", rows, numericColumns: [4, 10, 11, 12]);
+        return x.Save();
+    }
+}

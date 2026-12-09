@@ -1,0 +1,247 @@
+using System.Buffers.Binary;
+using System.Text;
+using NavisEagles.Nwd.Container;
+
+namespace NavisEagles.Nwd.Clash;
+
+/// <summary>
+/// Reader for the Clash Detective data (LcOpClashElement).
+/// Tree: a root (class 0x35) holding tests (0x32); a test holds groups (0x34) and results (0x33).
+/// Some trailing fields of groups and results are not fully understood, so the end of each record
+/// is found from the start of the next one (class, then a printable name) and checked against
+/// the fixed tail of the record.
+/// </summary>
+public sealed class ClashReader
+{
+    readonly byte[] b;
+    readonly Reader r;
+    readonly int[] starts;
+    readonly Dictionary<uint, Viewpoint> viewpoints = new();
+    int nextId = 1;
+
+    ClashReader(byte[] data)
+    {
+        b = data;
+        r = new Reader(new Section(data), 0);
+        starts = ScanStarts(data);
+    }
+
+    public static ClashData Read(byte[] data) => new ClashReader(data).ReadAll();
+
+    static int[] ScanStarts(byte[] b)
+    {
+        var list = new List<int>();
+        for (int p = 0; p + 8 <= b.Length; p += 4)
+        {
+            byte c = b[p];
+            if (c < 0x32 || c > 0x34 || b[p + 1] != 0 || b[p + 2] != 0 || b[p + 3] != 0) continue;
+            uint n = BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(p + 4));
+            if (n == 0 || n >= 256 || p + 8 + n > b.Length) continue;
+            var s = b.AsSpan(p + 8, (int)n);
+            bool ok = true;
+            foreach (var ch in s) if (ch < 32) { ok = false; break; }
+            if (!ok) continue;
+            if (!IsUtf8(s)) continue;
+            list.Add(p);
+        }
+        return list.ToArray();
+    }
+
+    static bool IsUtf8(ReadOnlySpan<byte> s)
+    {
+        try { new UTF8Encoding(false, true).GetString(s); return true; }
+        catch (DecoderFallbackException) { return false; }
+    }
+
+    ClashData ReadAll()
+    {
+        var data = new ClashData();
+        r.U32();
+        if (r.U32() != 0x35) throw new InvalidDataException("No clash tests in this file.");
+        r.Str(); Comments(); r.Guid(); r.U32();
+        uint ntests = r.U32();
+        for (int t = 0; t < ntests; t++) data.Tests.Add(Test());
+        return data;
+    }
+
+    ClashTest Test()
+    {
+        long at = r.Pos;
+        if (r.U32() != 0x32) throw new InvalidDataException($"Expected a clash test at 0x{at:x}.");
+        string name = r.Str();
+        var cms = Comments();
+        var guid = r.Guid();
+        r.U32();
+        var vp = ViewpointPtr();
+        string selA = r.Str(); r.U32();
+        string selB = r.Str(); r.U32();
+        r.U32(); r.U32();
+        double tol = r.F64();
+        r.F64();
+        r.U32();
+        uint nr = r.U32();
+        var rules = new List<ClashRule>();
+        for (int i = 0; i < nr; i++) rules.Add(Rule());
+        uint type = r.U32();
+        ulong last = r.U64();
+        uint status = r.U32();
+        r.U32(); r.I32();
+        uint nch = r.U32();
+        var test = new ClashTest
+        {
+            Name = name, Guid = guid, Comments = cms, Viewpoint = vp, SelectionA = selA, SelectionB = selB,
+            Tolerance = tol, TestType = type, LastRun = Time(last), TestStatus = status, Rules = rules,
+        };
+        for (int i = 0; i < nch; i++) test.Children.Add(Node(test, null));
+        return test;
+    }
+
+    ClashRule Rule()
+    {
+        r.Str();
+        uint enabled = r.U32();
+        string desc = r.Str();
+        uint n = r.U32();
+        for (int i = 0; i < n; i++)
+        {
+            r.Str();
+            uint tag = r.U32();
+            if (tag != 8) throw new InvalidDataException($"Unknown clash rule parameter type {tag} at 0x{r.Pos - 4:x}.");
+            uint a = r.U32();
+            if (a == 0) continue;
+            if (a == 1) { r.U32(); continue; }
+            uint cls = r.U32();
+            if (cls != 0x34) throw new InvalidDataException($"Unknown clash rule parameter class 0x{cls:x} at 0x{r.Pos - 4:x}.");
+            r.Str(); r.Str();
+        }
+        return new ClashRule { Description = desc, Enabled = enabled != 0 };
+    }
+
+    ClashNode Node(ClashTest test, ClashGroup? group)
+    {
+        long p0 = r.Pos;
+        uint cls = r.U32();
+        string name = r.Str();
+        var cms = Comments();
+        var guid = r.Guid();
+        r.U32();
+        if (cls == 0x34)
+        {
+            var vp = ViewpointPtr();
+            int end = RecordEnd(p0, isGroup: true);
+            uint nchild = U32At(end - 4);
+            var g = new ClashGroup { Name = name, Guid = guid, Comments = cms, Viewpoint = vp };
+            r.Pos = end;
+            for (int i = 0; i < nchild; i++) g.Children.Add(Node(test, g));
+            return g;
+        }
+        if (cls != 0x33) throw new InvalidDataException($"Unknown clash record class 0x{cls:x} at 0x{p0:x}.");
+        r.I32();
+        double dist = r.F64();
+        uint leaf1 = r.U32(), leaf2 = r.U32(), comp1 = r.U32(), comp2 = r.U32();
+        var center = r.F64s(3); var p2 = r.F64s(3); var bmin = r.F64s(3); var bmax = r.F64s(3);
+        ulong created = r.U64();
+        uint status = r.U32();
+        string apprBy = r.Str();
+        ulong apprT = r.U64();
+        r.I32();
+        ulong resT = r.U64();
+        r.I32();
+        var rvp = ViewpointPtr();
+        long after = r.Pos;
+        int rend = RecordEnd(p0, isGroup: false);
+        string assigned = AssignedBefore(rend, after);
+        var res = new ClashResult
+        {
+            Id = nextId++, Test = test, Group = group, Name = name, Guid = guid, Comments = cms, Viewpoint = rvp,
+            Distance = dist,
+            Item1 = new ClashItemRef((int)leaf1 - 1, (int)comp1 - 1),
+            Item2 = new ClashItemRef((int)leaf2 - 1, (int)comp2 - 1),
+            Point = center, Point2 = p2, BoxMin = bmin, BoxMax = bmax,
+            Found = Time(created), Status = status <= 4 ? (ClashStatus)status : ClashStatus.Active,
+            ApprovedBy = apprBy, Approved = Time(apprT), Resolved = Time(resT), AssignedTo = assigned,
+        };
+        // a result with no viewpoint of its own uses its group's
+        res.Viewpoint ??= group?.Viewpoint;
+        test.Results.Add(res);
+        r.Pos = rend;
+        uint rc = U32At(rend - 4);
+        for (int i = 0; i < rc; i++) Node(test, group);
+        return res;
+    }
+
+    /// <summary>End of the record that starts at p0: the next record start whose preceding bytes match the record's tail.</summary>
+    int RecordEnd(long p0, bool isGroup)
+    {
+        int i = Array.BinarySearch(starts, (int)p0 + 1);
+        if (i < 0) i = ~i;
+        int first = i < starts.Length ? starts[i] : b.Length;
+        for (int k = i; k <= starts.Length && k < i + 64; k++)
+        {
+            int end = k < starts.Length ? starts[k] : b.Length;
+            if (end - 12 <= r.Pos) continue;
+            uint nchild = U32At(end - 4);
+            if (isGroup ? I32At(end - 12) == -1 && nchild < 1_000_000 : I32At(end - 8) == -1 && nchild < 1_000_000)
+                return end;
+        }
+        return first;
+    }
+
+    string AssignedBefore(int end, long notBefore)
+    {
+        // the "assigned to" name is the last string of the record, just before (-1, child count)
+        for (int len = 1; len < 256; len++)
+        {
+            int q = end - 8 - ((len + 3) & ~3) - 4;
+            if (q < notBefore) break;
+            if (U32At(q) != len) continue;
+            var s = b.AsSpan(q + 4, len);
+            bool ok = true;
+            foreach (var ch in s) if (ch < 32) { ok = false; break; }
+            if (ok && IsUtf8(s)) return Encoding.UTF8.GetString(s);
+        }
+        return "";
+    }
+
+    List<ClashComment> Comments()
+    {
+        uint n = r.U32();
+        var list = new List<ClashComment>();
+        for (int i = 0; i < n; i++)
+        {
+            string author = r.Str(), body = r.Str();
+            ulong t = r.U64();
+            uint st = r.U32(), id = r.U32();
+            r.U32();
+            list.Add(new ClashComment(author, body, Time(t), st, id));
+        }
+        return list;
+    }
+
+    Viewpoint? ViewpointPtr()
+    {
+        uint tag = r.U32();
+        if (tag == 0) return null;
+        if (tag == 1) return viewpoints.TryGetValue(r.U32(), out var v) ? v : null;
+        uint cls = r.U32();
+        if (cls != 1) throw new InvalidDataException($"Unknown viewpoint class 0x{cls:x} at 0x{r.Pos - 4:x}.");
+        var pos = r.F64s(3);
+        var quat = r.F64s(4);
+        double fov = r.F64();
+        r.F64s(3); r.F64s(2); r.F64s(4);
+        r.Str();
+        r.F64s(4);
+        r.U32();
+        r.F64s(8);
+        for (int i = 0; i < 4; i++) r.U32();
+        var vp = new Viewpoint(pos, quat, fov);
+        viewpoints[tag] = vp;
+        return vp;
+    }
+
+    static DateTime? Time(ulong seconds) =>
+        seconds == 0 || seconds > 32503680000UL ? null : DateTime.UnixEpoch.AddSeconds(seconds);
+
+    uint U32At(int p) => BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(p));
+    int I32At(int p) => BinaryPrimitives.ReadInt32LittleEndian(b.AsSpan(p));
+}

@@ -1,0 +1,70 @@
+// Talks to the local viewer API. In the desktop app the API is served by the app itself
+// (through WebView2); in the preview server it is served over http://127.0.0.1.
+
+export const inHost = !!(window.chrome && window.chrome.webview);
+
+async function check(r) {
+  if (r.ok) return r;
+  let msg = r.statusText;
+  try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
+  throw new Error(msg);
+}
+
+export async function getJson(path) {
+  return (await check(await fetch(path, { cache: 'no-store' }))).json();
+}
+
+export async function getBuffer(path) {
+  return (await check(await fetch(path, { cache: 'no-store' }))).arrayBuffer();
+}
+
+export async function postJson(path, body) {
+  return (await check(await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }))).json();
+}
+
+/** Ask for a file to open: the desktop app shows the Windows file dialog. */
+export async function chooseFile() {
+  if (inHost) { window.chrome.webview.postMessage({ type: 'open' }); return; }
+  const path = window.prompt('Path of the NWD file on this computer:');
+  if (path) await postJson('/api/open', { path: path.replace(/^"|"$/g, '') });
+}
+
+export async function openPath(path) {
+  if (inHost) { window.chrome.webview.postMessage({ type: 'openPath', path }); return; }
+  await postJson('/api/open', { path });
+}
+
+/** Files dropped on the window: the desktop app can read their full path. */
+export function sendDroppedFiles(files) {
+  if (inHost && window.chrome.webview.postMessageWithAdditionalObjects) {
+    window.chrome.webview.postMessageWithAdditionalObjects({ type: 'drop' }, files);
+    return true;
+  }
+  return false;
+}
+
+export function onHostMessage(cb) {
+  if (inHost) window.chrome.webview.addEventListener('message', (e) => cb(e.data));
+}
+
+/** Build a report and save it. The desktop app asks where to save it. */
+export async function exportReport(format, request) {
+  const r = await check(await fetch(`/api/export/${format}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request || {}),
+  }));
+  const cd = r.headers.get('Content-Disposition') || '';
+  const m = /filename="([^"]+)"/.exec(cd);
+  const name = m ? m[1] : `clashes.${format}`;
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return name;
+}

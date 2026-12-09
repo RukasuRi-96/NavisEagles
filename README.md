@@ -1,192 +1,104 @@
-# NavisEagles
+# NavisEagles Clash Viewer
 
-View, federate and review Navisworks **NWD**, **NWC** and **NWF** files in a web browser, with no Navisworks licence.
-It works like the Navisworks review tools (selection tree, properties, hide and isolate, sectioning,
-measuring, saved viewpoints, redlines, tags and comments). Your team opens the same project from their own
-browsers and adds comments to it.
+A free Windows program that opens a Navisworks **NWD** file and shows the **Clash Detective** results saved in it, without Navisworks Manage.
+It is meant for engineers who receive clash-checked NWDs from consultants and need to look at the clashes, find the elements in Revit and report back.
 
-![Workspace](docs/workspace.png)
+- No Autodesk software, account or licence is needed, and nothing is installed.
+- It works offline: the file is read on your own PC and is never uploaded anywhere.
+- It never changes the NWD file.
 
-## How it works
+## What it shows
 
-NWD, NWC and NWF are closed Autodesk formats, and only Autodesk software can read them. NavisEagles uses
-**Autodesk Platform Services (APS)**, Autodesk's developer cloud:
-
-1. When you open a file, it is uploaded to a private storage bucket in **your own** APS account.
-2. APS converts it once into a streaming format (SVF2). A large NWD can take a few minutes to convert.
-   After that it opens in seconds, because the viewer only downloads the parts you are looking at.
-3. The Autodesk Viewer shows the converted model. Several converted models can be overlaid in one view
-   (federation).
-4. Projects, viewpoints, redlines, tags and comments are saved on the machine that runs NavisEagles, in
-   the `data/` folder.
-
-> **Your data:** model files are uploaded to Autodesk's cloud (US or EU region, as you choose). Check
-> that your company and the client allow this before you use the app on live projects.
-
-## What it can do
-
-| Navisworks feature | NavisEagles |
+| | |
 |---|---|
-| Open NWD / NWC | ✅ Open, or drag and drop onto the page. RVT, IFC, DWG, DGN, FBX, SKP and STEP also work. |
-| Open NWF | ✅ Reads the list of files the NWF links to. Choose the NWF together with those files, or reuse files already in the model library. |
-| Append / federate | ✅ A **project** is a federation, like an NWF. Models with different units line up automatically, and **Units & Transform** moves, rotates or scales a model that doesn't line up. |
-| Selection Tree | ✅ With search, per-node visibility and reveal-selection. Loads branches as you open them, so it stays fast on very large models. |
-| Properties | ✅ Grouped by category, filterable, copy a value, "find similar", export to CSV |
-| Find Items, Selection Sets, Search Sets | ✅ Search conditions (contains, =, ≠, >, <, wildcard, defined, undefined), with *match all* or *match any* |
-| Hide, Hide Unselected, Unhide All, ghosting | ✅ Shortcuts: `H`, `I`, `Shift+H` |
-| Saved Viewpoints | ✅ Saves the camera, section planes, visibility, selection and redline, in folders, with thumbnails. You can copy a link to a viewpoint. |
-| Viewpoints from inside the NWD | ✅ Shown under the model in the Models panel, if the conversion kept them |
-| Redline (cloud, arrow, rectangle, ellipse, freehand, line, text, highlight) | ✅ |
-| Tags and comments | ✅ Numbered pins on objects, comment threads with New / Active / Approved / Resolved status, filter by status. Teammates see new comments without reloading. |
-| Sectioning (planes, box, box around selection) | ✅ |
-| Measure (distance, angle, area, shortest distance, point location) | ✅ Change units and precision with the **Units** button (Review tab). |
-| Navigation (orbit, free orbit, pan, zoom, walk, ViewCube, perspective / orthographic, field of view) | ✅ |
-| Render style (edges, shadows, lighting presets, background) | ✅ |
-| Appearance Profiler, override colour | ✅ Colour objects by property value. |
-| Export image / print | ✅ PNG up to 5000 px, with or without the redline |
-| Export viewpoints | ✅ **Navisworks viewpoints XML**, which Navisworks Manage / Simulate can import with comments; **BCF 2.1** for Revit, BIMcollab, Solibri and others; **HTML report** (print to PDF); **comments CSV** |
-| Import viewpoints | ✅ Navisworks viewpoints XML and BCF |
-| Federation file | ✅ Export or import a project (models, transforms, viewpoints, sets) as JSON, to back it up or move it to another NavisEagles server that uses the same Autodesk app |
+| **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). |
+| **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Filter by status, search, sort, and fold or unfold clash groups. |
+| **3D view** | The two clashing items in red and green, the model around them in grey, and a yellow marker on the clash point. Orbit, pan and zoom, a see-through mode, and the camera saved in Navisworks. |
+| **Item details** | The model file each item comes from, its path in the selection tree and all its properties. For Revit items, it shows the **Element ID**, category, family, type, level, workset and **IFC GUID**. |
+| **Reports** | Excel (a summary sheet and a clash sheet), HTML with pictures, BCF 2.1 for Revit and other BIM tools, and CSV. You can export everything or only the current test. |
 
-### Limitations (be aware)
+## For engineers: getting started
 
-- **It cannot create NWD or NWF files.** No public tool can write those formats. You share a **project
-  link** instead: everyone on your server opens the same federation and adds comments to it. To get the
-  review back into Navisworks, export **Navisworks viewpoints XML** or **BCF**.
-- Not included: Clash Detective, TimeLiner, Animator, Quantification, Scripter.
-- NWF: only the list of linked files is read. Viewpoints, appearance overrides and sets saved inside the
-  NWF are not read. NWDs keep their saved viewpoints if the conversion preserves them.
-- A redline is drawn over the screen image. It lines up best when the viewpoint is opened in a window with
-  a similar shape to the one it was drawn in. Moving the camera hides it.
-- Converting files uses Autodesk's **Model Derivative API**, which is a paid ("rated") API with a free
-  monthly allowance. Check the current allowance on the [APS pricing page](https://aps.autodesk.com/pricing).
-  Each file is converted only once (and again when you upload a new version), not every time it is opened.
+1. Get the **ClashViewer-win-x64** zip from your BIM coordinator, or from this repository's *Actions* tab (see [Building](#building)).
+2. Unzip it to a folder on your own drive, such as `C:\Tools\ClashViewer`. It starts faster from a local folder than from Google Drive or a network share.
+3. Double-click **ClashViewer.exe**.
+   - The first time, Windows may warn that the app is from an unknown publisher, because it isn't code-signed. Click **More info → Run anyway**.
+   - It needs the Microsoft Edge WebView2 Runtime, which is already part of Windows 10 and 11. If it is missing, the app says so; ask IT to install the "Evergreen" WebView2 Runtime.
+4. Click **Open**, drag an NWD onto the window, or right-click an NWD and choose *Open with* → ClashViewer.exe.
 
-## Setup (about 15 minutes)
+A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 
-### 1. Create a free Autodesk developer app
+### Working through clashes
 
-1. Go to <https://aps.autodesk.com> and sign in with an Autodesk account. A free account works.
-2. Open your profile menu (top right), choose **Applications**, then **Create application**.
-3. Name it `NavisEagles` and choose the type **Server-to-Server App**. Model conversion only works with this type.
-4. If it asks which APIs to enable, tick **Data Management API** and **Model Derivative API**. If it asks
-   for a callback URL, enter `http://localhost:8080`; the app does not use it.
-5. Copy the **Client ID** and **Client Secret**.
+- Pick a test on the left, then a clash in the list. **↑ / ↓** move to the previous or next clash.
+- In the 3D view: left-drag to orbit, right-drag (or Shift + drag) to pan, and use the wheel to zoom.
+  **C** gives a close view of the clash, **V** the camera saved in Navisworks, and **F** zooms to the two whole items.
+- *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash). *See-through* makes it transparent.
+- Click a status at the top of the list to show or hide clashes with that status.
+- Press **F1** for the built-in help.
 
-### 2. Install and configure
+### Finding a clash in Revit
 
-You need [Node.js](https://nodejs.org) 18.17 or newer (the 22 LTS version is recommended).
+- **By Element ID:** copy the Element ID from the *Item 1* or *Item 2* tab. In Revit, go to *Manage › Inquiry › Select by ID*, paste it and click *Show*.
+  Check that the *Model* shown for the item is the Revit model you have open.
+- **By BCF:** export a BCF file from Clash Viewer and open it in Revit with a BCF add-in (several free ones exist). Each clash becomes a BCF topic with the two elements, the saved camera, the clash status, the assignee and the comments.
+
+## Limits
+
+- **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it can't save status changes or comments back into the NWD. Send your replies as Excel or BCF.
+- **NWD only.** NWC and NWF files don't contain clash results.
+- **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files, and so far it has been tested on one consultant NWD (December 2026).
+  NWDs from other Navisworks versions may not open, or some values may be missing. If that happens, keep the file and report it.
+- Some shapes may show as plain boxes when their geometry can't be read. Lines (such as centrelines) aren't drawn.
+- Navisworks' *Grid Location* isn't shown yet; the level is.
+
+## Command-line tool
+
+The download also contains **clashview.exe**, for batch work such as a nightly Excel report:
 
 ```bash
-git clone https://github.com/RukasuRi-96/NavisEagles.git
+clashview info   model.nwd
+clashview export model.nwd --xlsx clashes.xlsx --bcf clashes.bcfzip --html clashes.html --csv clashes.csv
+clashview props  model.nwd 12345
 ```
+
+`export` without any options writes all four reports next to the NWD.
+
+## Building
+
+Each push that changes `ClashViewer/` runs the **Clash Viewer** workflow on a Windows runner. The workflow:
+- builds the app and runs the unit tests;
+- starts the packaged app in self-test mode and checks that it opens without errors;
+- checks the command-line tool;
+- uploads **ClashViewer-win-x64** (the folder to zip and share) and a self-test screenshot as artifacts.
+
+To build it yourself you need the .NET 10 SDK:
 
 ```bash
-cd NavisEagles
+cd ClashViewer
+dotnet test tests/NavisEagles.Nwd.Tests
+dotnet publish src/ClashViewer.App -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish/ClashViewer
+dotnet publish src/ClashViewer.Cli -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish/ClashViewer
 ```
 
-```bash
-npm install
-```
+The app builds on Windows, macOS or Linux, but it only runs on Windows.
+On other systems you can preview the interface in a browser with `dotnet run --project src/ClashViewer.Cli -- serve model.nwd` and open http://127.0.0.1:5178.
 
-```bash
-cp .env.example .env
-```
+### Layout
 
-Open `.env` in a text editor. Paste your **Client ID** and **Client Secret**, and set an `APP_ACCESS_CODE`
-(see below).
-
-### 3. Run
-
-```bash
-npm start
-```
-
-Open <http://localhost:8080>. Click **Open NWD / NWC…**, or drop files onto the page.
-
-## Sharing with your team
-
-Run NavisEagles on a machine your team can reach, such as an office PC, a server or a small cloud VM, and
-send them the address, for example `http://pc-name:8080`.
-
-- Set **`APP_ACCESS_CODE`** in `.env`. Everyone enters this code once in each browser. Without it, anyone
-  who can reach the port can open your models.
-- If the app is reachable from the internet, put it behind HTTPS, for example with Caddy, nginx or a
-  Cloudflare Tunnel.
-- Each person enters their name the first time (Settings). Comments and viewpoints show who wrote them.
-- **Share** copies the project link. **Copy link** on a viewpoint opens that exact view.
-- Back up the `data/` folder. It holds every project, comment and snapshot.
-
-### Docker
-
-```bash
-docker build -t naviseagles .
-```
-
-```bash
-docker run -d --name naviseagles -p 8080:8080 --env-file .env -v naviseagles-data:/data naviseagles
-```
-
-## Tips for heavy models
-
-- Open each model once and let it convert. After that it streams, and opening it again takes seconds.
-- Keep **Smooth Navigation** on (Viewpoint tab). Detail is reduced while the camera moves and restored when
-  it stops.
-- Turn off **Ambient Shadows** and **Edges** on very large federations or slow laptops.
-- Hide models you don't need with the checkboxes in the **Models** panel. Hidden models are not drawn, so navigation stays fast.
-- Use Chrome or Edge with hardware acceleration turned on.
-
-## Keyboard shortcuts
-
-| Key | Action |
+| Folder | Contents |
 |---|---|
-| `H` / `Shift+H` | Hide selected / unhide all |
-| `I` | Isolate (hide unselected) |
-| `F` | Zoom to selection |
-| `Home` | Home view |
-| `V` | Save viewpoint |
-| `T` | Add tag |
-| `R` | Redline |
-| `M` | Measure distance |
-| `Ctrl+F` | Quick find |
-| `Esc` | Leave the current tool, or clear the selection |
+| `ClashViewer/src/NavisEagles.Nwd` | The NWD reader (container, clash results, selection tree, properties, geometry), the reports and the API used by the interface. |
+| `ClashViewer/src/ClashViewer.App` | The Windows program: a window that hosts the interface in WebView2 and serves it from memory, with no network port. |
+| `ClashViewer/src/ClashViewer.Cli` | `clashview`, the command-line tool. |
+| `ClashViewer/ui` | The interface (HTML, CSS and JavaScript, with three.js for the 3D view). |
+| `ClashViewer/tests` | Unit tests. They use small synthetic files, so no project model is stored in the repository. |
+| `docs/nwd-format.md` | Notes on the parts of the NWD format that Clash Viewer reads. |
 
-## Configuration reference (`.env`)
+Don't commit project models, NWDs or exported reports to this repository.
+The list of recent files is kept in `%LOCALAPPDATA%\NavisEagles\ClashViewer`.
 
-| Variable | Default | |
-|---|---|---|
-| `APS_CLIENT_ID`, `APS_CLIENT_SECRET` | – | Required. From your APS app. |
-| `APS_BUCKET` | derived from the client ID | Storage bucket name (must be unique across all of APS). |
-| `APS_REGION` | `US` | `US` or `EMEA`: where files are stored and converted. |
-| `APP_ACCESS_CODE` | – | Shared code everyone must enter. Strongly recommended. |
-| `PORT` | `8080` | |
-| `DATA_DIR` | `./data` | Where projects, comments and snapshots are saved. |
-| `VIEWER_VERSION` | `7.133` | Autodesk Viewer version. The app is tested with 7.133. |
+## Licences
 
-## Development
-
-```bash
-npm run dev
-```
-
-```bash
-npm test
-```
-
-The browser smoke test drives the whole UI with a synthetic model and needs no Autodesk account:
-
-```bash
-npm install --no-save playwright && npx playwright install chromium
-```
-
-```bash
-npm run test:e2e
-```
-
-Layout:
-
-- `server/`: Express server. `aps.js` (Autodesk auth, upload, conversion), `api.js` (REST API),
-  `store.js` (project storage), `nwf.js` (reads the files an NWF links to)
-- `public/js/viewer/host.js`: wrapper around the Autodesk Viewer (federation, coordinates, visibility, cameras)
-- `public/js/workspace.js`: workspace commands. `public/js/ui/`: panels, ribbon, redline, tags
-- `public/js/export/`: BCF, Navisworks XML, ZIP, CSV and HTML report writers and readers
+The 3D view uses [three.js](https://threejs.org) (MIT licence, see `ClashViewer/ui/vendor/three-LICENSE.txt`), and the Windows program uses Microsoft's WebView2 SDK.
+Navisworks, Revit and NWD are trademarks of Autodesk, Inc. This project is not affiliated with or endorsed by Autodesk.

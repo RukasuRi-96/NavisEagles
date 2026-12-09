@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clash Viewer</title>
+  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+  <script>window.__errors = []; window.addEventListener('error', (e) => window.__errors.push(String(e.message)));</script>
+  <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="img/icon.svg" alt=""><span>Clash Viewer</span></div>
+    <button id="btnOpen" class="btn primary" title="Open an NWD file (Ctrl+O)">Open NWD…</button>
+    <div id="fileInfo" class="file-info"></div>
+    <div class="spacer"></div>
+    <div class="menu" id="exportMenu">
+      <button id="btnExport" class="btn" disabled aria-haspopup="true" aria-expanded="false">Export ▾</button>
+      <div class="menu-list" role="menu" hidden>
+        <button role="menuitem" data-export="xlsx">Excel workbook (.xlsx)<small>All tests, one row per clash</small></button>
+        <button role="menuitem" data-export="html">HTML report<small>Opens in any browser; prints well</small></button>
+        <button role="menuitem" data-export="bcf">BCF 2.1 (.bcfzip)<small>For Revit and other BCF tools</small></button>
+        <button role="menuitem" data-export="csv">CSV (.csv)</button>
+        <label class="menu-check"><input type="checkbox" id="exportPictures"> Add a picture of each clash (HTML and BCF; slower)</label>
+        <label class="menu-check"><input type="checkbox" id="exportCurrentTest" checked> HTML and BCF: only the current test</label>
+      </div>
+    </div>
+    <button id="btnHelp" class="btn ghost" title="Help (F1)">?</button>
+  </header>
+
+  <main id="app">
+    <section id="empty" class="empty">
+      <div class="empty-card">
+        <img src="img/icon.svg" alt="" class="empty-icon">
+        <h1>Open a Navisworks NWD file</h1>
+        <p>See its Clash Detective tests and results, look at each clash in 3D, and export them to Excel, HTML or BCF.</p>
+        <p class="muted">The file is read on this computer. Nothing is uploaded and no Navisworks or Autodesk account is needed.</p>
+        <button id="btnOpen2" class="btn primary big">Open NWD…</button>
+        <p class="muted small">You can also drop an .nwd file on this window.</p>
+        <div id="recent" class="recent"></div>
+      </div>
+    </section>
+
+    <section id="loading" class="empty" hidden>
+      <div class="empty-card">
+        <h2 id="loadName">Opening…</h2>
+        <div class="progress"><div id="loadBar"></div></div>
+        <p id="loadStage" class="muted">Starting</p>
+      </div>
+    </section>
+
+    <section id="error" class="empty" hidden>
+      <div class="empty-card">
+        <h2>This file could not be opened</h2>
+        <p id="errorText" class="error-text"></p>
+        <button id="btnOpen3" class="btn primary">Open another file…</button>
+      </div>
+    </section>
+
+    <section id="workspace" class="workspace" hidden>
+      <aside class="tests-pane">
+        <div class="pane-head">
+          <h2>Clash tests</h2>
+          <input id="testFilter" type="search" placeholder="Filter tests" aria-label="Filter tests">
+        </div>
+        <ul id="testList" class="test-list" role="listbox" aria-label="Clash tests"></ul>
+      </aside>
+
+      <section class="results-pane">
+        <div class="pane-head results-head">
+          <div class="test-title">
+            <h2 id="testName"></h2>
+            <div id="testMeta" class="muted small"></div>
+          </div>
+          <div class="filters">
+            <div id="statusChips" class="chips" role="group" aria-label="Show statuses"></div>
+            <input id="resultFilter" type="search" placeholder="Search name, element ID, level, assignee…" aria-label="Search clashes">
+          </div>
+        </div>
+        <div class="table-wrap" id="tableWrap">
+          <table class="results" id="resultsTable">
+            <thead>
+              <tr>
+                <th data-sort="status" class="c-status">Status</th>
+                <th data-sort="name">Clash</th>
+                <th data-sort="level">Level</th>
+                <th data-sort="distance" class="num">Distance</th>
+                <th data-sort="item1">Item 1</th>
+                <th data-sort="item2">Item 2</th>
+                <th data-sort="assignedTo">Assigned</th>
+              </tr>
+            </thead>
+            <tbody id="resultsBody"></tbody>
+          </table>
+          <div id="noResults" class="no-results" hidden>No clashes match these filters.</div>
+        </div>
+        <div class="results-foot muted small" id="resultsFoot"></div>
+      </section>
+
+      <section class="detail-pane">
+        <div class="viewer" id="viewer">
+          <canvas id="canvas3d"></canvas>
+          <div class="viewer-tools">
+            <button class="tool" id="btnClashView" title="Close view of the clash, from the direction saved in Navisworks (C)">Clash view</button>
+            <button class="tool" id="btnSavedView" title="Exactly the camera saved with this clash in Navisworks (V)">Navisworks view</button>
+            <button class="tool" id="btnFit" title="Zoom to the two items (F)">Fit items</button>
+            <label class="tool select" title="How much of the model around the clash to show">
+              Around
+              <select id="contextMargin">
+                <option value="0">items only</option>
+                <option value="1">1 m</option>
+                <option value="3" selected>3 m</option>
+                <option value="8">8 m</option>
+                <option value="20">20 m</option>
+              </select>
+            </label>
+            <label class="tool check" title="See through the surrounding model"><input type="checkbox" id="ghostContext" checked> See-through</label>
+          </div>
+          <div class="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2</div>
+          <div class="viewer-msg" id="viewerMsg" hidden></div>
+          <div class="viewer-busy" id="viewerBusy" hidden><div class="spinner"></div></div>
+        </div>
+        <div class="splitter" id="splitter" title="Drag to resize"></div>
+        <div class="details" id="details">
+          <nav class="tabs" role="tablist">
+            <button role="tab" data-tab="clash" aria-selected="true">Clash</button>
+            <button role="tab" data-tab="item1"><span class="sw i1"></span>Item 1</button>
+            <button role="tab" data-tab="item2"><span class="sw i2"></span>Item 2</button>
+          </nav>
+          <div class="tab-body" id="tabBody"><p class="muted pad">Select a clash.</p></div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="helpDialog" class="help">
+    <h2>Clash Viewer</h2>
+    <p>Reads the Clash Detective results saved in a Navisworks NWD file, without Navisworks.</p>
+    <h3>Moving around the 3D view</h3>
+    <ul>
+      <li><b>Left drag</b>: orbit around the clash · <b>Right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom</li>
+      <li><b>C</b>: close view of the clash · <b>V</b>: the camera saved in Navisworks · <b>F</b>: zoom to the two whole items</li>
+    </ul>
+    <h3>Results list</h3>
+    <ul>
+      <li><b>↑ / ↓</b>: previous or next clash · click a column heading to sort</li>
+      <li>Click a status to show or hide clashes with that status</li>
+      <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>
+    </ul>
+    <h3>Notes</h3>
+    <ul>
+      <li>Results are shown as last saved in Navisworks; this viewer does not re-run tests or change the file.</li>
+      <li>Some shapes may show as plain boxes when their geometry could not be read.</li>
+    </ul>
+    <form method="dialog"><button class="btn primary">Close</button></form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

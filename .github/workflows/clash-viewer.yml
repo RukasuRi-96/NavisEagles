@@ -1,0 +1,65 @@
+name: Clash Viewer
+
+on:
+  push:
+    paths: ['ClashViewer/**', '.github/workflows/clash-viewer.yml']
+  pull_request:
+    paths: ['ClashViewer/**', '.github/workflows/clash-viewer.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ClashViewer
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Unit tests
+        run: dotnet test tests/NavisEagles.Nwd.Tests -c Release
+
+      - name: Publish (desktop app and command-line tool in one folder)
+        run: |
+          dotnet publish src/ClashViewer.App -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish/ClashViewer
+          dotnet publish src/ClashViewer.Cli -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish/ClashViewer
+          Copy-Item ../README.md publish/ClashViewer/README.md
+          Get-ChildItem publish/ClashViewer -Filter *.xml | Remove-Item
+
+      - name: Self-test the desktop app
+        run: |
+          $out = Join-Path $PWD 'selftest'
+          $p = Start-Process -FilePath publish/ClashViewer/ClashViewer.exe -ArgumentList '--selftest', "`"$out`"" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Clash Viewer did not finish its self-test in 3 minutes.' }
+          Get-Content (Join-Path $out 'selftest.txt')
+          if ($p.ExitCode -ne 0) { throw "Clash Viewer self-test failed (exit code $($p.ExitCode))." }
+
+      - name: Self-test the command-line tool
+        run: |
+          Set-Content notes.nwd 'not a model'
+          $text = & publish/ClashViewer/clashview.exe info notes.nwd 2>&1 | Out-String
+          Write-Output $text
+          if ($LASTEXITCODE -ne 2 -or $text -notmatch 'not a Navisworks') { throw 'clashview did not run as expected.' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClashViewer-win-x64
+          path: ClashViewer/publish/ClashViewer
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: ClashViewer/selftest
+          if-no-files-found: ignore

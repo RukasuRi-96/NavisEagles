@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ClashViewer.App/ClashViewer.App.csproj" />
+    <Project Path="src/ClashViewer.Cli/ClashViewer.Cli.csproj" />
+    <Project Path="src/NavisEagles.Nwd/NavisEagles.Nwd.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NavisEagles.Nwd.Tests/NavisEagles.Nwd.Tests.csproj" />
+  </Folder>
+</Solution>

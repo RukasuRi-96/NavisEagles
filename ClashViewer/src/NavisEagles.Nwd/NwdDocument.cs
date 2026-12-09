@@ -1,0 +1,210 @@
+using System.Diagnostics;
+using NavisEagles.Nwd.Clash;
+using NavisEagles.Nwd.Container;
+using NavisEagles.Nwd.Model;
+
+namespace NavisEagles.Nwd;
+
+/// <summary>Key facts about one model object, for clash lists and reports.</summary>
+public sealed class ItemInfo
+{
+    public int Node { get; init; }
+    public string Name { get; init; } = "";
+    public string Type { get; init; } = "";
+    public string Model { get; init; } = "";
+    public string Path { get; init; } = "";
+    public string ElementId { get; set; } = "";
+    public string Category { get; set; } = "";
+    public string Family { get; set; } = "";
+    public string TypeName { get; set; } = "";
+    public string Level { get; set; } = "";
+    public string Workset { get; set; } = "";
+    public string IfcGuid { get; set; } = "";
+    public string UniqueId { get; set; } = "";
+    public string Layer { get; set; } = "";
+    public string Handle { get; set; } = "";
+    public bool IsRevit => ElementId.Length > 0;
+
+    /// <summary>Short label, e.g. "Basic Wall: SAA - Aluminium Cladding [117266]".</summary>
+    public string Label
+    {
+        get
+        {
+            string main = Family.Length > 0 && TypeName.Length > 0 ? $"{Family}: {TypeName}" : Name;
+            return ElementId.Length > 0 ? $"{main} [{ElementId}]" : main;
+        }
+    }
+}
+
+public sealed record LoadProgress(string Stage, double Fraction);
+
+/// <summary>An opened NWD file: clash data, selection tree, properties and geometry.</summary>
+public sealed class NwdDocument : IDisposable
+{
+    public string Path { get; }
+    public NwdContainer Container { get; }
+    public ClashData Clashes { get; private set; } = new();
+    public Hierarchy Tree { get; private set; } = null!;
+    public PropertyStore? Properties { get; private set; }
+    public Fragments? Fragments { get; private set; }
+    public GeometryStore? Geometry { get; private set; }
+    public List<string> Warnings { get; } = new();
+    public Dictionary<string, double> Timings { get; } = new();
+
+    readonly Dictionary<int, ItemInfo> itemCache = new();
+    readonly object itemGate = new();
+
+    NwdDocument(string path)
+    {
+        Path = path;
+        Container = NwdContainer.Open(path);
+    }
+
+    public static NwdDocument Open(string path, IProgress<LoadProgress>? progress = null, bool loadGeometry = true)
+    {
+        var doc = new NwdDocument(path);
+        try { doc.Load(progress, loadGeometry); }
+        catch { doc.Dispose(); throw; }
+        return doc;
+    }
+
+    void Load(IProgress<LoadProgress>? progress, bool loadGeometry)
+    {
+        var sw = Stopwatch.StartNew();
+        void Mark(string what) { Timings[what] = sw.Elapsed.TotalSeconds; sw.Restart(); }
+
+        progress?.Report(new("Reading clash tests", 0.02));
+        var clashEntry = Container.Find("LcOpClashElement");
+        if (clashEntry != null) Clashes = ClashReader.Read(Container.ReadAll(clashEntry));
+        else Warnings.Add("This file has no Clash Detective data.");
+        Mark("clashes");
+
+        progress?.Report(new("Reading the selection tree", 0.08));
+        var treeEntry = Container.Find("LcOpNwdLogicalHierarchy") ?? throw new InvalidDataException("The file has no selection tree.");
+        Tree = Hierarchy.Parse(Container.ReadAll(treeEntry));
+        Mark("tree");
+
+        var propEntry = Container.Find("LcOaPartitionProps");
+        if (propEntry != null)
+        {
+            progress?.Report(new("Indexing properties", 0.15));
+            long expected = 0;
+            foreach (var c in Tree.AttributeCountsPerChunk) expected += c;
+            if (expected != Tree.TotalSlots)
+                Warnings.Add($"Property count mismatch ({expected} listed, {Tree.TotalSlots} in the tree); properties may be wrong.");
+            var section = Container.Open(propEntry, 48L << 20);
+            Properties = PropertyStore.Index(section, (int)Math.Min(expected, Tree.TotalSlots),
+                new Progress<double>(f => progress?.Report(new("Indexing properties", 0.15 + 0.55 * f))));
+        }
+        else Warnings.Add("The file has no object properties.");
+        Mark("properties");
+
+        if (loadGeometry)
+        {
+            progress?.Report(new("Reading geometry placement", 0.72));
+            var fragEntry = Container.Find("LcOpNwdFragments");
+            var geoEntry = Container.Find("LcOpNwdGeometry");
+            if (fragEntry != null && geoEntry != null)
+            {
+                Fragments = Fragments.Parse(Container.ReadAll(fragEntry), Tree.Count);
+                var idx = Container.ReadChunkIndex(geoEntry);
+                if (idx.BlobSizes != null)
+                    Geometry = new GeometryStore(Container.Open(geoEntry, 96L << 20), idx.BlobSizes);
+                else Warnings.Add("Unknown geometry index; the 3D view is not available.");
+            }
+            else Warnings.Add("The file has no geometry; the 3D view is not available.");
+            Mark("geometry");
+        }
+        progress?.Report(new("Reading clash items", 0.9));
+        foreach (var res in Clashes.AllResults) { Item(res.Item1.Node); Item(res.Item2.Node); }
+        Mark("items");
+        progress?.Report(new("Ready", 1));
+    }
+
+    public List<PropertyCategory> PropertiesOf(int node)
+    {
+        if (Properties == null || node < 0 || node >= Tree.Count) return new();
+        return Properties.Read(Tree.FirstSlot(node), Tree.SlotCount(node));
+    }
+
+    /// <summary>Summary of a model object; Revit fields come from the object or the nearest related node that has them.</summary>
+    public ItemInfo Item(int node)
+    {
+        if (node < 0 || node >= Tree.Count) return new ItemInfo { Node = node, Name = "(unknown object)" };
+        lock (itemGate)
+        {
+            if (itemCache.TryGetValue(node, out var cached)) return cached;
+            var path = Tree.PathTo(node);
+            int part = Tree.PartitionOf(node);
+            var info = new ItemInfo
+            {
+                Node = node,
+                Name = Tree.Name(node),
+                Type = Tree.ClassName(node),
+                Model = part >= 0 ? Tree.Name(part) : "",
+                Path = string.Join(" > ", path.Select(p => Tree.Name(p)).Where(s => s.Length > 0)),
+            };
+            foreach (var a in Tree.Ancestors(node))
+                if (Tree.ClassName(a).Equals("Layer", StringComparison.OrdinalIgnoreCase)) { info.Layer = Tree.Name(a); break; }
+
+            foreach (var n in RelatedNodes(node))
+            {
+                var cats = PropertiesOf(n);
+                Fill(info, cats);
+                if (info.ElementId.Length > 0 || info.Handle.Length > 0) break;
+            }
+            itemCache[node] = info;
+            return info;
+        }
+    }
+
+    IEnumerable<int> RelatedNodes(int node)
+    {
+        yield return node;
+        int end = Math.Min(Tree.SubtreeEnd(node), node + 40);
+        for (int c = node + 1; c < end; c++) yield return c;
+        int k = 0;
+        foreach (var a in Tree.Ancestors(node))
+        {
+            if (Tree.Depth(a) == 0 || ++k > 3) break;
+            yield return a;
+        }
+    }
+
+    static void Fill(ItemInfo info, List<PropertyCategory> cats)
+    {
+        string Get(string cat, string prop) =>
+            cats.FirstOrDefault(c => c.Name == cat)?[prop]?.Display(false) ?? "";
+        void Set(Action<string> set, string current, params (string, string)[] keys)
+        {
+            if (current.Length > 0) return;
+            foreach (var (c, p) in keys)
+            {
+                var v = Get(c, p);
+                if (v.Length > 0) { set(v); return; }
+            }
+        }
+        Set(v => info.ElementId = v, info.ElementId, ("Element ID", "Value"), ("Id", "IntegerValue"), ("Element", "Id"));
+        Set(v => info.Category = v, info.Category, ("Element", "Category"), ("Category", "Name"));
+        Set(v => info.Family = v, info.Family, ("Element", "Family"));
+        Set(v => info.TypeName = v, info.TypeName, ("Element", "Type"), ("Type", "Name"));
+        Set(v => info.Level = CleanLevel(v), info.Level, ("Level", "Name"), ("Base Constraint", "Name"), ("Reference Level", "Name"),
+            ("Schedule Level", "Name"), ("Element", "Level"), ("Element", "Base Constraint"), ("Element", "Reference Level"),
+            ("Element", "Schedule Level"), ("Element", "Base Level"));
+        Set(v => info.Workset = v, info.Workset, ("Element", "Workset"));
+        Set(v => info.UniqueId = v, info.UniqueId, ("Element Properties", "UniqueId"));
+        // the instance's IFC GUID follows from its UniqueId; an "IfcGUID" parameter can belong to the type
+        if (info.IfcGuid.Length == 0 && info.UniqueId.Length > 0) info.IfcGuid = IfcGuid.FromRevitUniqueId(info.UniqueId) ?? "";
+        Set(v => info.IfcGuid = v, info.IfcGuid, ("Element", "IfcGUID"), ("IFC Parameters", "IfcGUID"), ("Element", "IFC GUID"));
+        Set(v => info.Handle = v, info.Handle, ("Entity Handle", "Value"));
+    }
+
+    /// <summary>"Level \"CONCOURSE LEVEL\", #311" becomes "CONCOURSE LEVEL".</summary>
+    static string CleanLevel(string v)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(v, "^Level\\s*(?::\\s*(?<n>.+)|\"(?<n>[^\"]+)\"(?:,\\s*#\\d+)?)$");
+        return m.Success ? m.Groups["n"].Value.Trim() : v;
+    }
+
+    public void Dispose() => Container.Dispose();
+}

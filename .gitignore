@@ -3,3 +3,13 @@ node_modules/
 data/
 *.log
 .DS_Store
+bin/
+obj/
+publish/
+selftest/
+.vs/
+*.user
+*.nwd
+*.nwc
+*.nwf
+*.bcfzip
