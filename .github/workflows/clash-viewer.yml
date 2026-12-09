@@ -50,6 +50,7 @@ jobs:
           $text = & publish/ClashViewer/clashview.exe info notes.nwd 2>&1 | Out-String
           Write-Output $text
           if ($LASTEXITCODE -ne 2 -or $text -notmatch 'not a Navisworks') { throw 'clashview did not run as expected.' }
+          exit 0   # the expected exit code 2 above would otherwise fail the step
 
       - uses: actions/upload-artifact@v4
         with:
