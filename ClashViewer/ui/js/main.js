@@ -77,6 +77,11 @@ function itemText(it) {
 function itemShort(it) {
   return it.typeName || it.name;
 }
+// a status name typed in Navisworks, shown beside the built-in one
+function customStatus(r) {
+  return r.customStatus || '';
+}
+
 function idNum(id) {
   const n = Number(id);
   return id === '' || id == null || Number.isNaN(n) ? String(id ?? '') : n;
@@ -300,7 +305,8 @@ const COLUMNS = [
 ];
 
 const GROUPS = {
-  group: { label: (r) => r.group || null },
+  // across all tests, groups of the same name in different tests stay apart
+  group: { label: (r) => (r.group ? (state.testIndex === ALL ? `${r.group} · ${r.test}` : r.group) : null) },
   file1: { label: (r) => r.item1.model || '(no file)', sort: (r) => idNum(r.item1.elementId) },
   file2: { label: (r) => r.item2.model || '(no file)', sort: (r) => idNum(r.item2.elementId) },
   assigned: { label: (r) => r.assignedTo || '(not assigned)' },
@@ -325,7 +331,7 @@ function naturalCompare(a, b) {
 
 function matches(r, q) {
   if (!q) return true;
-  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.test,
+  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.customStatus, r.groupStatus, r.test,
     ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid])]
     .join(' ').toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
@@ -372,7 +378,7 @@ function renderTable() {
     const g = groups.get(key);
     if (g.name != null) {
       const open = g.list.filter((r) => r.status === 'New' || r.status === 'Active').length;
-      visible.push({ kind: 'group', name: g.name, count: g.list.length, open });
+      visible.push({ kind: 'group', name: g.name, count: g.list.length, open, status: state.groupBy === 'group' ? g.list[0].groupStatus : '' });
     }
     for (const r of g.list) {
       all.push(r.id);
@@ -383,10 +389,12 @@ function renderTable() {
   state.shownAll = all;
 
   const cols = shownColumns();
+  // columns without a set width (the items) share what is left, but never less than 170px each: past that the list scrolls sideways
+  $('resultsTable').style.minWidth = `${cols.reduce((a, c) => a + (c.width || 170), 0)}px`;
   $('resultsHead').innerHTML = `<tr>${cols.map((c) => `<th data-sort="${c.key}" class="${c.num ? 'num' : ''}${state.sort.key === c.key ? ` sorted${state.sort.desc ? ' desc' : ''}` : ''}"${c.width ? ` style="width:${c.width}px"` : ''} title="Sort by ${esc(c.label)}">${esc(c.label)}</th>`).join('')}</tr>`;
   const itemCell = (it) => `<td class="item-cell" title="${esc(`${it.label}\n${it.category}\n${it.model}`)}"><div>${esc(itemShort(it))}${it.elementId ? ` <span class="eid">${esc(it.elementId)}</span>` : ''}</div><small>${esc(it.model)}</small></td>`;
   const CELLS = {
-    status: (r) => `<td><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span></td>`,
+    status: (r) => `<td title="${esc(customStatus(r) ? `${r.status} · ${customStatus(r)}` : r.status)}"><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span>${customStatus(r) ? ` <span class="custom-status">${esc(customStatus(r))}</span>` : ''}</td>`,
     name: (r) => `<td title="${esc(r.name)}">${esc(r.name)}${r.comments ? ' <span title="Has comments">💬</span>' : ''}</td>`,
     test: (r) => `<td title="${esc(r.test)}">${esc(r.test)}</td>`,
     group: (r) => `<td title="${esc(r.group)}">${esc(r.group)}</td>`,
@@ -405,7 +413,7 @@ function renderTable() {
   $('resultsBody').innerHTML = visible.map((v) => {
     if (v.kind === 'group') {
       const closed = state.collapsed.has(v.name);
-      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="${cols.length}"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
+      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="${cols.length}"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)}${v.status ? ` <span class="custom-status">${esc(v.status)}</span>` : ''} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
     }
     const r = v.r;
     return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}" data-id="${r.id}">${cols.map((c) => CELLS[c.key](r)).join('')}</tr>`;
@@ -621,7 +629,8 @@ function renderDetails(d) {
       <div title="${esc(it.model)}">${esc(it.model)}</div></div>`;
     html += `<dl class="kv">
       <dt>Clash</dt><dd><b>${esc(s.name)}</b>${s.group ? ` <span class="muted">in group ${esc(s.group)}</span>` : ''}</dd>
-      <dt>Status</dt><dd><span class="status"><span class="dot s-${s.status}"></span>${s.status}</span></dd>
+      <dt>Status</dt><dd><span class="status"><span class="dot s-${s.status}"></span>${s.status}</span>${s.customStatus ? ` <span class="custom-status">${esc(s.customStatus)}</span>` : ''}</dd>
+      ${kv('Group status', s.groupStatus)}
       ${kv('Distance', mm(s.distance, 1))}
       ${kv('Level', s.level)}
       ${kv('Found', date(s.found))}

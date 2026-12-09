@@ -357,6 +357,8 @@ public sealed class ViewerApi : IDisposable
         name = r.Name,
         group = r.Group?.Name,
         status = r.Status.ToString(),
+        customStatus = r.CustomStatus,
+        groupStatus = r.Group?.CustomStatus ?? "",
         distance = r.Distance,
         found = r.Found,
         assignedTo = r.AssignedTo,

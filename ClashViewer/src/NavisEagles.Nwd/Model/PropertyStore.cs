@@ -59,13 +59,23 @@ public sealed class PropertyStore
 
     public int SlotCount => slotOffsets.Length;
 
-    public static PropertyStore Index(Section s, int slots, IProgress<double>? progress = null)
+    /// <param name="chunkCounts">Slots per storage chunk, as the selection tree lists them: each chunk
+    /// starts on an 8-byte boundary, padded with zeros.</param>
+    public static PropertyStore Index(Section s, int slots, IReadOnlyList<uint>? chunkCounts = null, IProgress<double>? progress = null)
     {
         var ps = new PropertyStore(s, slots);
         var r = s.Reader();
         int step = Math.Max(1, slots / 100);
+        int chunk = 0;
+        long chunkEnd = chunkCounts is { Count: > 0 } ? chunkCounts[0] : long.MaxValue;
         for (int i = 0; i < slots; i++)
         {
+            if (i == chunkEnd)
+            {
+                r.Align8();
+                chunk++;
+                chunkEnd += chunkCounts![chunk];
+            }
             ps.slotOffsets[i] = r.Pos;
             ps.ScanAttr(r);
             if (progress != null && i % step == 0) progress.Report((double)i / slots);

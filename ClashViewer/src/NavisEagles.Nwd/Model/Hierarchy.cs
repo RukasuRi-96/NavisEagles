@@ -154,12 +154,14 @@ public sealed class Hierarchy
         if (a == 1) { r.U32(); return false; }
         uint cls = r.U32();
         if (a > maxId) maxId = a;
-        if (cls == 0x27)
+        // inline transforms: 12 bytes, then (aligned) 0x27 a 3 x 4 matrix and a u32, or 0x29 a position
+        // and a rotation quaternion (seen on models published from Autodesk Docs)
+        if (cls is 0x27 or 0x29)
         {
             r.Skip(12);
             r.Align8();
-            r.Skip(96);
-            r.U32();
+            if (cls == 0x27) { r.Skip(96); r.U32(); }
+            else r.Skip(56);
             objs[a] = cls;
             return false;
         }

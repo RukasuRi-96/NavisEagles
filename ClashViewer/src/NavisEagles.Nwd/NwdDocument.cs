@@ -40,7 +40,7 @@ public sealed class ItemInfo
 public sealed record LoadProgress(string Stage, double Fraction);
 
 /// <summary>An opened NWD file: clash data, selection tree, properties and geometry.</summary>
-public sealed class NwdDocument : IDisposable
+public sealed partial class NwdDocument : IDisposable
 {
     public string Path { get; }
     public NwdContainer Container { get; }
@@ -103,7 +103,7 @@ public sealed class NwdDocument : IDisposable
             if (expected != Tree.TotalSlots)
                 Warnings.Add($"Property count mismatch ({expected} listed, {Tree.TotalSlots} in the tree); properties may be wrong.");
             var section = Container.Open(propEntry, 48L << 20);
-            Properties = PropertyStore.Index(section, (int)Math.Min(expected, Tree.TotalSlots),
+            Properties = PropertyStore.Index(section, (int)Math.Min(expected, Tree.TotalSlots), Tree.AttributeCountsPerChunk,
                 new Progress<double>(f => progress?.Report(new("Indexing properties", 0.15 + 0.55 * f))));
         }
         else Warnings.Add("The file has no object properties.");
@@ -140,7 +140,7 @@ public sealed class NwdDocument : IDisposable
     /// <summary>Summary of a model object; Revit fields come from the object or the nearest related node that has them.</summary>
     public ItemInfo Item(int node)
     {
-        if (node < 0 || node >= Tree.Count) return new ItemInfo { Node = node, Name = "(unknown object)" };
+        if (node < 0 || node >= Tree.Count) return new ItemInfo { Node = node, Name = "(object not in the model)" };
         lock (itemGate)
         {
             if (itemCache.TryGetValue(node, out var cached)) return cached;
@@ -162,6 +162,14 @@ public sealed class NwdDocument : IDisposable
                 var cats = PropertiesOf(n);
                 Fill(info, cats);
                 if (info.ElementId.Length > 0 || info.Handle.Length > 0) break;
+            }
+            // models published from Autodesk Docs have no category or family property:
+            // their tree is file > category > family > type > element
+            if (Tree.ClassInternalName(node).StartsWith("LcSvf", StringComparison.Ordinal) && path.Count >= 5)
+            {
+                if (info.Category.Length == 0) info.Category = Tree.Name(path[1]);
+                if (info.Family.Length == 0) info.Family = Tree.Name(path[2]);
+                if (info.TypeName.Length == 0) info.TypeName = Tree.Name(path[3]);
             }
             itemCache[node] = info;
             return info;
@@ -203,11 +211,27 @@ public sealed class NwdDocument : IDisposable
             ("Element", "Schedule Level"), ("Element", "Base Level"));
         Set(v => info.Workset = v, info.Workset, ("Element", "Workset"));
         Set(v => info.UniqueId = v, info.UniqueId, ("Element Properties", "UniqueId"));
-        // the instance's IFC GUID follows from its UniqueId; an "IfcGUID" parameter can belong to the type
+        // models published from Autodesk Docs: properties grouped as in Revit, the UniqueId as "External ID"
+        Set(v => info.TypeName = v, info.TypeName, ("Identity Data", "Type Name"));
+        Set(v => info.Level = CleanLevel(v), info.Level, ("Constraints", "Level"), ("Constraints", "Base Constraint"),
+            ("Constraints", "Reference Level"), ("Constraints", "Schedule Level"), ("Constraints", "Base Level"));
+        if (info.UniqueId.Length == 0 && Get("Properties", "External ID") is var ext && RevitUniqueId().IsMatch(ext))
+        {
+            info.UniqueId = ext;
+            // a Revit UniqueId ends with the element's id in hexadecimal
+            if (info.ElementId.Length == 0)
+                info.ElementId = Convert.ToInt64(ext[^8..], 16).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        // grouped as in Revit, "IFC Parameters" holds the element's own IfcGUID ("Type IfcGUID" is the type's)
+        Set(v => info.IfcGuid = v, info.IfcGuid, ("IFC Parameters", "IfcGUID"));
+        // otherwise the IFC GUID follows from the UniqueId; an "IfcGUID" parameter can belong to the type
         if (info.IfcGuid.Length == 0 && info.UniqueId.Length > 0) info.IfcGuid = IfcGuid.FromRevitUniqueId(info.UniqueId) ?? "";
-        Set(v => info.IfcGuid = v, info.IfcGuid, ("Element", "IfcGUID"), ("IFC Parameters", "IfcGUID"), ("Element", "IFC GUID"));
+        Set(v => info.IfcGuid = v, info.IfcGuid, ("Element", "IfcGUID"), ("Element", "IFC GUID"));
         Set(v => info.Handle = v, info.Handle, ("Entity Handle", "Value"));
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}$")]
+    private static partial System.Text.RegularExpressions.Regex RevitUniqueId();
 
     /// <summary>"Level \"CONCOURSE LEVEL\", #311" becomes "CONCOURSE LEVEL".</summary>
     static string CleanLevel(string v)

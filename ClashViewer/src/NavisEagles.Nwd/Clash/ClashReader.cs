@@ -9,7 +9,7 @@ namespace NavisEagles.Nwd.Clash;
 /// Tree: a root (class 0x35) holding tests (0x32); a test holds groups (0x34) and results (0x33).
 /// Some trailing fields of groups and results are not fully understood, so the end of each record
 /// is found from the start of the next one (class, then a printable name) and checked against
-/// the fixed tail of the record.
+/// the tail of the record: [assigned to][status name, or -1 for none]([u32]) [child count].
 /// </summary>
 public sealed class ClashReader
 {
@@ -130,13 +130,15 @@ public sealed class ClashReader
             var vp = ViewpointPtr();
             int end = RecordEnd(p0, isGroup: true);
             uint nchild = U32At(end - 4);
-            var g = new ClashGroup { Name = name, Guid = guid, Comments = cms, Viewpoint = vp };
+            var g = new ClashGroup { Name = name, Guid = guid, Comments = cms, Viewpoint = vp, CustomStatus = StatusEndingAt(end - 8, r.Pos, out _) ?? "" };
             r.Pos = end;
             for (int i = 0; i < nchild; i++) g.Children.Add(Node(test, g));
             return g;
         }
         if (cls != 0x33) throw new InvalidDataException($"Unknown clash record class 0x{cls:x} at 0x{p0:x}.");
         r.I32();
+        // a 32-bit field (0 so far) comes before the distance, which then starts on an 8-byte boundary
+        r.U32();
         double dist = r.F64();
         uint leaf1 = r.U32(), leaf2 = r.U32(), comp1 = r.U32(), comp2 = r.U32();
         var center = r.F64s(3); var p2 = r.F64s(3); var bmin = r.F64s(3); var bmax = r.F64s(3);
@@ -150,7 +152,8 @@ public sealed class ClashReader
         var rvp = ViewpointPtr();
         long after = r.Pos;
         int rend = RecordEnd(p0, isGroup: false);
-        string assigned = AssignedBefore(rend, after);
+        string custom = StatusEndingAt(rend - 4, after, out int statusStart) ?? "";
+        string assigned = AssignedBefore(statusStart, after);
         var res = new ClashResult
         {
             Id = nextId++, Test = test, Group = group, Name = name, Guid = guid, Comments = cms, Viewpoint = rvp,
@@ -160,6 +163,7 @@ public sealed class ClashReader
             Point = center, Point2 = p2, BoxMin = bmin, BoxMax = bmax,
             Found = Time(created), Status = status <= 4 ? (ClashStatus)status : ClashStatus.Active,
             ApprovedBy = apprBy, Approved = Time(apprT), Resolved = Time(resT), AssignedTo = assigned,
+            CustomStatus = custom,
         };
         // a result with no viewpoint of its own uses its group's
         res.Viewpoint ??= group?.Viewpoint;
@@ -181,18 +185,40 @@ public sealed class ClashReader
             int end = k < starts.Length ? starts[k] : b.Length;
             if (end - 12 <= r.Pos) continue;
             uint nchild = U32At(end - 4);
-            if (isGroup ? I32At(end - 12) == -1 && nchild < 1_000_000 : I32At(end - 8) == -1 && nchild < 1_000_000)
+            if (nchild < 1_000_000 && StatusEndingAt(isGroup ? end - 8 : end - 4, r.Pos, out _) != null)
                 return end;
         }
         return first;
     }
 
-    string AssignedBefore(int end, long notBefore)
+    /// <summary>
+    /// The status name field that ends at <paramref name="end"/>: -1 when there is none (returns ""), or a
+    /// length-prefixed name. Null if neither is there, i.e. <paramref name="end"/> is not the end of a record.
+    /// </summary>
+    string? StatusEndingAt(int end, long notBefore, out int start)
     {
-        // the "assigned to" name is the last string of the record, just before (-1, child count)
+        start = end - 4;
+        if (end - 4 < notBefore) return null;
+        if (I32At(end - 4) == -1) return "";
         for (int len = 1; len < 256; len++)
         {
-            int q = end - 8 - ((len + 3) & ~3) - 4;
+            int q = end - ((len + 3) & ~3) - 4;
+            if (q < notBefore) break;
+            if (U32At(q) != len) continue;
+            var s = b.AsSpan(q + 4, len);
+            if (s.IndexOfAnyInRange((byte)0, (byte)31) >= 0 || !IsUtf8(s)) continue;
+            start = q;
+            return Encoding.UTF8.GetString(s);
+        }
+        return null;
+    }
+
+    string AssignedBefore(int end, long notBefore)
+    {
+        // the "assigned to" name is the string just before the status name
+        for (int len = 1; len < 256; len++)
+        {
+            int q = end - ((len + 3) & ~3) - 4;
             if (q < notBefore) break;
             if (U32At(q) != len) continue;
             var s = b.AsSpan(q + 4, len);
@@ -224,7 +250,7 @@ public sealed class ClashReader
         if (tag == 0) return null;
         if (tag == 1) return viewpoints.TryGetValue(r.U32(), out var v) ? v : null;
         uint cls = r.U32();
-        if (cls != 1) throw new InvalidDataException($"Unknown viewpoint class 0x{cls:x} at 0x{r.Pos - 4:x}.");
+        if (cls > 16) throw new InvalidDataException($"Unknown viewpoint class 0x{cls:x} at 0x{r.Pos - 4:x}.");   // 0 and 1 seen
         var pos = r.F64s(3);
         var quat = r.F64s(4);
         double aspect = r.F64();

@@ -170,10 +170,20 @@ public sealed class Fragments
             }
             case 0x37:
             {
-                r.U32();
+                uint flags = r.U32();   // 9 or 0x19 seen; 0x20 is set on models published from Autodesk Docs
                 var mat = Ptr();
+                if ((flags & 0x20) != 0) Ptr();   // then their material definition (0xb9) follows
                 r.U32();
                 o = mat as MatObj ?? new MatObj(0xbfbfbf, 0);
+                break;
+            }
+            case 0xb9:
+            {
+                // a material definition as JSON text (not used: the colour is in the 0x36 material)
+                r.U32();
+                r.Str();
+                r.U32();
+                o = cls;
                 break;
             }
             case 0x36:
@@ -187,6 +197,7 @@ public sealed class Fragments
             case 0x5d:
             {
                 var box = r.F32s(6);
+                r.Align8();   // what follows is 8-byte aligned (seen after a material definition of odd length)
                 r.Skip(32);
                 uint c = r.U32();
                 o = new GeoObj(box, c);

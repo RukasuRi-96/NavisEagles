@@ -3,6 +3,24 @@
 Each section below is shown in the program's **Update** window, so keep it short and written for engineers.
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes.
 
+## 0.2.1
+
+### Fixes
+- **Wrong Element IDs fixed.** 0.2.0 often showed the properties of a neighbouring object, so Element IDs, types and levels could be wrong for most clashes. Export your reports again with this version.
+- Files that failed with "Unknown clash record class", "Unknown viewpoint class", "Unknown attribute class" or "Unknown fragment object class" now open.
+- A few clashes showed a location of 0 and a missing item; they now read correctly.
+
+### Models published from Autodesk Docs
+- Items from models named "… - PUBLISH" or "… {3D}" now show their Element ID, category, family, type, level and IFC GUID.
+
+### Statuses typed in Navisworks
+- Custom statuses such as "Pending Confirmation" are shown beside the status, on group rows and in the clash details, and are in the Excel, CSV and HTML exports.
+
+### Smaller changes
+- In **All tests**, groups with the same name in different tests are listed separately.
+- The Item 1 and Item 2 columns keep their width; a narrow list scrolls sideways.
+- An item whose object was deleted from the model since the test ran shows "(object not in the model)".
+
 ## 0.2.0
 
 ### Find your clashes faster

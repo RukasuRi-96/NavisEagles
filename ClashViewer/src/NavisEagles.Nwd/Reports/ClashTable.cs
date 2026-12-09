@@ -10,7 +10,7 @@ public static class ClashTable
 
     public static readonly string[] Columns =
     [
-        "Test", "Group", "Clash", "Status", "Distance (mm)", "Level", "Found", "Assigned to", "Approved by", "Approved",
+        "Test", "Group", "Clash", "Status", "Custom status", "Distance (mm)", "Level", "Found", "Assigned to", "Approved by", "Approved",
         "Clash point X (m)", "Clash point Y (m)", "Clash point Z (m)",
         "Item 1 model", "Item 1 name", "Item 1 category", "Item 1 family", "Item 1 type", "Item 1 Element ID", "Item 1 IFC GUID", "Item 1 layer",
         "Item 2 model", "Item 2 name", "Item 2 category", "Item 2 family", "Item 2 type", "Item 2 Element ID", "Item 2 IFC GUID", "Item 2 layer",
@@ -28,6 +28,10 @@ public static class ClashTable
         return a.Length > 0 ? a : b;
     }
 
+    /// <summary>A status name typed in Navisworks for the clash, or else for its group; "" if none.</summary>
+    public static string CustomStatus(ClashResult r) =>
+        r.CustomStatus.Length > 0 ? r.CustomStatus : r.Group?.CustomStatus ?? "";
+
     public static string Comments(ClashResult r) =>
         string.Join("\n", r.Comments.Select(c => $"{Date(c.Time)} {c.Author}: {c.Body}".Trim()));
 
@@ -39,7 +43,7 @@ public static class ClashTable
             var i2 = doc.Item(r.Item2.Node);
             yield return
             [
-                r.Test.Name, r.Group?.Name ?? "", r.Name, r.Status.ToString(), Mm(r.Distance), Level(doc, r), Date(r.Found),
+                r.Test.Name, r.Group?.Name ?? "", r.Name, r.Status.ToString(), CustomStatus(r), Mm(r.Distance), Level(doc, r), Date(r.Found),
                 r.AssignedTo, r.ApprovedBy, Date(r.Approved),
                 r.Point[0].ToString("0.000", Inv), r.Point[1].ToString("0.000", Inv), r.Point[2].ToString("0.000", Inv),
                 i1.Model, i1.Name, i1.Category, i1.Family, i1.TypeName, i1.ElementId, i1.IfcGuid, i1.Layer,
@@ -86,7 +90,7 @@ public static class ClashTable
         x.AddSheet("Summary", summary, numericColumns: [3, 5, 6, 7, 8, 9, 10]);
         var rows = new List<string[]> { Columns };
         rows.AddRange(Rows(doc, results));
-        x.AddSheet("Clashes", rows, numericColumns: [4, 10, 11, 12]);
+        x.AddSheet("Clashes", rows, numericColumns: [5, 11, 12, 13]);
         return x.Save();
     }
 }

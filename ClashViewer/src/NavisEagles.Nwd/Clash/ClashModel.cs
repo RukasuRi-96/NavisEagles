@@ -53,6 +53,8 @@ public abstract class ClashNode
     public required Guid Guid { get; init; }
     public List<ClashComment> Comments { get; init; } = new();
     public Viewpoint? Viewpoint { get; set; }
+    /// <summary>A status name typed in Navisworks (e.g. "Pending Confirmation"), in place of the built-in ones; "" if none.</summary>
+    public string CustomStatus { get; set; } = "";
 }
 
 public sealed class ClashResult : ClashNode

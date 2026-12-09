@@ -118,6 +118,7 @@ tr.group td .caret { display: inline-block; width: 14px; color: var(--muted); }
 .item-cell small { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .eid { color: #405060; font-variant-numeric: tabular-nums; background: #eef2f6; border-radius: 3px; padding: 0 4px; font-size: 11px; }
 .status { display: inline-flex; align-items: center; gap: 5px; }
+.custom-status { display: inline-block; font-size: 11px; font-weight: 500; color: #6a4a00; background: #fff3d6; border: 1px solid #f0d9a0; border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .status .dot, .chip .dot { flex: none; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .s-New { background: var(--new); } .s-Active { background: var(--active); } .s-Reviewed { background: var(--reviewed); }

@@ -39,10 +39,28 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
 - Root class `0x35`, tests `0x32`, groups `0x34`, results `0x33`.
 - A test holds its name, comments, GUID, saved viewpoint, Selection A and B, tolerance (m), rules, type, last run time (Unix seconds), status and its children.
 - A result holds the distance (m, negative for a hard clash), the two items as a leaf and a "composite" node (1-based pre-order node numbers in the selection tree), the clash point and box, the times found, approved and resolved, the status (0 New, 1 Active, 2 Reviewed, 3 Approved, 4 Resolved), the approver, the assignee and its viewpoint.
-- Some trailing fields of groups and results aren't understood, so the reader finds where each record ends from the start of the next one and checks the record's fixed tail.
+  - The distance comes after `u32 0, i32 −1, u32 0`. Reading only the first two works whenever the distance's 8-byte alignment skips the third, which is why this was missed at first.
+  - An item number `0xffffffff` means no object: the clash's object is no longer in the model (most such clashes are Resolved).
+- Some trailing fields of groups and results aren't understood, so the reader finds where each record ends from the start of the next one and checks the record's fixed tail:
+  - result: `[assigned to] [status name] [u32 child count]`;
+  - group: `[string] [status name] [u32] [u32 child count]`.
+  The status name is `−1` for none, or a status typed in Navisworks (e.g. "Pending Confirmation"), which is shown beside the built-in status.
+- A viewpoint pointer's class is 0 or 1 (both seen).
 - A viewpoint is a position, a rotation quaternion (x, y, z, w; the camera looks down its local −Z with +Y up) and a vertical field of view in radians. The model is in metres with Z up.
 
+## Selection tree
+
+Nodes are models (`0x20`), groups (`0x35`) and geometry (`0x16`), each with a class name, flags and a list of attributes.
+An attribute is either empty (`0`: its data is the next slot in the property section) or an inline transform after 12 bytes, aligned to 8: `0x27` (3 × 4 matrix and a `u32`) or `0x29` (position and rotation quaternion, on models published from Autodesk Docs).
+
 ## Properties
+
+The tree's header lists how many empty attribute slots each storage chunk holds (about 10,000–20,000 each).
+In the property section **each chunk starts on an 8-byte boundary**, padded with zeros: without this, every padded chunk shifts the properties of all later objects by one slot.
+Check used: every Revit object's last category is `Properties` (Object ID, External ID), and for models published from Autodesk Docs the External ID ends in the hexadecimal Element ID shown in the object's name.
+
+Models published from Autodesk Docs (names ending in "- PUBLISH" or "{3D}", class names `LcSvf…`) group properties as Revit does: Identity Data, Constraints (Level), Dimensions, IFC Parameters (IfcGUID, Type IfcGUID), Phasing, Properties (External ID = the Revit UniqueId).
+Their tree is file › category › family › type › element `Name [Element ID]`.
 
 Revit values are stored in feet, square feet and cubic feet; Clash Viewer shows millimetres, m² and m³.
 The Revit IFC GUID is computed from the element's UniqueId: the last 32 bits of the episode GUID are XORed with the element id, then the GUID is written in IFC base-64 (`Model/IfcGuid.cs`).
@@ -51,7 +69,8 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
 ## Geometry
 
 - Fragment records: class `0x0d`. Transforms `0x0e` (translation), `0x0f` (translation and rotation), `0x10` (translation, rotation as quaternion x y z w, scale), `0x11` (matrix).
-  Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then `C` pointing to mesh blob `C − 1`).
+  Appearance `0x37`: `u32 flags`, the material, then (when `flags & 0x20`, on models published from Autodesk Docs) a material definition `0xb9` (`i32 −1`, JSON text, `u32`), then `u32 0x1b02`.
+  Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, then the triangle corner list.
   See `MeshDecoder` in `GeometryStore.cs`. Meshes that fail to decode are drawn as boxes.
 
