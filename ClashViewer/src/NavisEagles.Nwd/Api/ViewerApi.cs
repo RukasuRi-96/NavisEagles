@@ -265,6 +265,7 @@ public sealed class ViewerApi : IDisposable
             fraction = u.Fraction,
             error = u.Error,
             lastCheck = u.LastCheck,
+            newestPublished = u.NewestPublished?.ToString(3),
             canApply = ApplyUpdate != null,
             releases = u.Newer.Select(r => new { version = r.Version.ToString(3), name = r.Name, notes = r.Notes, published = r.Published }),
         });
@@ -359,6 +360,7 @@ public sealed class ViewerApi : IDisposable
         status = r.Status.ToString(),
         customStatus = r.CustomStatus,
         groupStatus = r.Group?.CustomStatus ?? "",
+        priority = ClashTable.Priority(r),
         distance = r.Distance,
         found = r.Found,
         assignedTo = r.AssignedTo,

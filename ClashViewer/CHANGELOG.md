@@ -3,6 +3,22 @@
 Each section below is shown in the program's **Update** window, so keep it short and written for engineers.
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes.
 
+## 0.2.2
+
+### Priority
+- New **Priority** column, filter and grouping: High, Medium or Low, as set on clash groups in Navisworks 2026 or later. Each clash shows its group's priority.
+- Priority is also in the Excel, CSV, HTML and BCF exports.
+
+### Model file
+- **Group by: Model file** replaces the two Item 1 and Item 2 groupings. Each clash is listed under both its files, whether that file is Item 1 or Item 2, in Element ID order. That file's element is shaded green.
+- With a model file chosen in the filter, its clashes are listed under that file only.
+
+### Columns
+- Drag the edge of a column heading to change its width; the widths are remembered. Double-click the edge, or use *Columns › Usual column widths*, to go back.
+
+### Update
+- When no version has been published on GitHub yet, the Update window now says so instead of "It is the latest version".
+
 ## 0.2.1
 
 ### Fixes

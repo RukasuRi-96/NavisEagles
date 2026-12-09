@@ -65,6 +65,8 @@ public static class BcfWriter
         w.WriteAttributeString("TopicType", "Clash");
         w.WriteAttributeString("TopicStatus", r.Status.ToString());
         w.WriteElementString("Title", $"{r.Test.Name}: {r.Name}");
+        var priority = ClashTable.Priority(r);
+        if (priority.Length > 0) w.WriteElementString("Priority", priority);   // BCF 2.1 puts it after the title
         w.WriteElementString("Labels", r.Test.Name);
         var level = ClashTable.Level(doc, r);
         if (level.Length > 0) w.WriteElementString("Labels", level);

@@ -84,6 +84,7 @@
               <select id="fAssigned" class="filter" aria-label="Assigned to"></select>
               <select id="fFile" class="filter" aria-label="Model file"></select>
               <select id="fLevel" class="filter" aria-label="Level"></select>
+              <select id="fPriority" class="filter" aria-label="Priority" title="Priority set in Navisworks 2026 or later"></select>
               <button id="btnClearFilters" class="link-btn" hidden>Clear filters</button>
             </div>
             <div class="filter-row">
@@ -91,10 +92,10 @@
               <label class="group-by">Group by
                 <select id="groupBy">
                   <option value="group">Clash group</option>
-                  <option value="file1">Item 1 model file</option>
-                  <option value="file2">Item 2 model file</option>
+                  <option value="file" title="Each clash is listed under both its files, whether Item 1 or Item 2">Model file</option>
                   <option value="assigned">Assigned to</option>
                   <option value="level">Level</option>
+                  <option value="priority">Priority</option>
                   <option value="status">Status</option>
                   <option value="test">Test</option>
                   <option value="none">Nothing</option>
@@ -102,7 +103,7 @@
               </label>
               <div class="menu" id="columnMenu">
                 <button class="btn small-btn" aria-haspopup="true" aria-expanded="false" title="Choose the columns">Columns ▾</button>
-                <div class="menu-list narrow" hidden><div id="columnList"></div></div>
+                <div class="menu-list narrow" hidden><div id="columnList"></div><button id="btnResetWidths" class="menu-foot">Usual column widths</button></div>
               </div>
             </div>
           </div>
@@ -204,7 +205,8 @@
     <h3>Clash list</h3>
     <ul>
       <li><b>↑ / ↓</b>: previous or next clash · click a column heading to sort</li>
-      <li>Filter by status, <i>Assigned to</i>, model file or level. <i>Group by</i> a model file lists that file's elements in Element ID order.</li>
+      <li>Filter by status, <i>Assigned to</i>, model file, level or priority. <i>Group by</i> <i>Model file</i> lists each clash under both its files, whether Item 1 or Item 2, in the Element ID order of that file's elements; that file's element is shaded green.</li>
+      <li>Drag the edge of a column heading to change its width; double-click the edge for the usual width.</li>
       <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>
       <li><i>Export</i> saves the clashes shown in the list, in the same order, unless you untick the option.</li>
     </ul>

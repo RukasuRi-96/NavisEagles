@@ -12,7 +12,7 @@ It is meant for engineers who receive clash-checked NWDs from consultants and ne
 | | |
 |---|---|
 | **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). |
-| **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Filter by status, assignee, model file and level; search; sort; group by clash group, model file, assignee, level, status or test; and choose the columns. *All tests* lists every clash in the file together. |
+| **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Priority (High, Medium, Low, set on clash groups in Navisworks 2026 or later). Filter by status, assignee, model file, level and priority; search; sort; group by clash group, model file, assignee, level, priority, status or test; choose the columns and drag their edges to resize them. *All tests* lists every clash in the file together. |
 | **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours, with an optional section box around the clash. Orbit, pan, zoom and a see-through mode in both. |
 | **Viewpoints** | The viewpoints and folders saved in the NWD, each with its section planes, markups (clouds, arrows, lines, text) and comments, drawn as Navisworks draws them. You can look around and go back to the saved view. |
 | **Item details** | The model file each item comes from, its path in the selection tree and all its properties. For Revit items, it shows the **Element ID**, category, family, type, level, workset and **IFC GUID**. |
@@ -32,8 +32,9 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 ### Working through clashes
 
 - Pick a test on the left (or *All tests*), then a clash in the list. **↑ / ↓** move to the previous or next clash.
-- To see what one team has to fix in each model, set **Assigned to** (for example `pece`) and **Group by** *Item 1 model file* or *Item 2 model file*.
-  Each file's clashes are then listed in Element ID order, ready to work through in Revit.
+- To see what one team has to fix in each model, set **Assigned to** (for example `pece`) and **Group by** *Model file*.
+  Each clash is listed under both its files, whether Item 1 or Item 2, in that file's Element ID order, with that file's element shaded green: ready to work through in Revit.
+  To work on one file only, choose it in the **Model file** filter.
   *Export* with *Only the clashes shown* ticked gives the same list in Excel.
 - *Columns* chooses what the list shows; the choice is remembered.
 - In the 3D view: left-drag to orbit, right-drag (or Shift + drag) to pan, and use the wheel to zoom.

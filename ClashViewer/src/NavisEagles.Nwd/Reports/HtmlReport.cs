@@ -48,6 +48,8 @@ public static class HtmlReport
                 sb.Append($"<h3>{H(r.Name)} <span class=\"st {r.Status.ToString().ToLowerInvariant()}\">{r.Status}</span>");
                 var custom = ClashTable.CustomStatus(r);
                 if (custom.Length > 0) sb.Append($" <span class=\"st\">{H(custom)}</span>");
+                var priority = ClashTable.Priority(r);
+                if (priority.Length > 0) sb.Append($" <span class=\"st\">{H(priority)} priority</span>");
                 if (r.Group != null) sb.Append($" <span class=\"grp\">{H(r.Group.Name)}</span>");
                 sb.Append("</h3>");
                 sb.Append("<dl>");

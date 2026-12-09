@@ -81,6 +81,28 @@ public class FormatTests
         Assert.Equal([5.0, 6, 7], r.Point);
     }
 
+    [Theory]
+    [InlineData(0u, ClashPriority.NotSet, "")]
+    [InlineData(1u, ClashPriority.High, "High")]
+    [InlineData(2u, ClashPriority.Medium, "Medium")]
+    [InlineData(3u, ClashPriority.Low, "Low")]
+    [InlineData(7u, ClashPriority.NotSet, "")]      // not a priority Navisworks has: shown as none
+    public void ReadsTheGroupPriority(uint value, ClashPriority expected, string shown)
+    {
+        var data = ClashFile(w =>
+        {
+            w.U32(0x34).Str("Floors").U32(0).Guid().U32(0).U32(0)
+                .Str("").I32(-1).U32(value).U32(2);    // the priority, then the two clashes in the group
+            Result(w, "Clash1", 1, 2, "", null);
+            Result(w, "Clash2", 3, 4, "", null);
+        }, 1).Done();
+        var cd = ClashReader.Read(data);
+        var g = Assert.IsType<ClashGroup>(cd.Tests[0].Children[0]);
+        Assert.Equal(expected, g.Priority);
+        Assert.Equal(2, g.Children.Count);
+        Assert.All(cd.AllResults, r => Assert.Equal(shown, NavisEagles.Nwd.Reports.ClashTable.Priority(r)));
+    }
+
     [Fact]
     public void ReadsStatusesTypedInNavisworks()
     {

@@ -177,6 +177,22 @@ public sealed class UpdaterTests : IDisposable
     {
         var u = Make();
         Assert.Empty(await u.CheckAsync(CancellationToken.None));
+        Assert.Null(u.NewestPublished);   // the Update window then says nothing is published, not "latest version"
+    }
+
+    [Fact]
+    public async Task KnowsTheNewestPublishedVersionWhenNothingIsNewer()
+    {
+        Publish(Package("0.3.0"), null, true);
+        var u = new Updater(new Version(0, 3, 0), Path.Combine(root, "staging"), Path.Combine(root, "app"), baseUrl);
+        Assert.Empty(await u.CheckAsync(CancellationToken.None));
+        Assert.Equal(new Version(0, 3, 0), u.NewestPublished);   // v0.2.1 has no package, the beta is skipped
+
+        // the start-up check reuses the answer, including that something is published
+        var again = new Updater(new Version(0, 3, 0), Path.Combine(root, "staging"), Path.Combine(root, "app"), baseUrl);
+        again.BeginCheck(allowCached: true);
+        Assert.Equal(UpdateState.UpToDate, again.State);
+        Assert.Equal(new Version(0, 3, 0), again.NewestPublished);
     }
 
     [Fact]

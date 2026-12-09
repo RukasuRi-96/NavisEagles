@@ -2,6 +2,9 @@ namespace NavisEagles.Nwd.Clash;
 
 public enum ClashStatus { New = 0, Active = 1, Reviewed = 2, Approved = 3, Resolved = 4 }
 
+/// <summary>Clash priority (Navisworks 2026 and later). Values as Navisworks numbers them.</summary>
+public enum ClashPriority { NotSet = 0, High = 1, Medium = 2, Low = 3 }
+
 public sealed record ClashComment(string Author, string Body, DateTime? Time, uint Status, uint Id);
 
 public enum Projection { Perspective, Orthographic }
@@ -80,6 +83,8 @@ public sealed class ClashResult : ClashNode
 
 public sealed class ClashGroup : ClashNode
 {
+    /// <summary>The priority given to the group in Navisworks; <see cref="ClashPriority.NotSet"/> if none.</summary>
+    public ClashPriority Priority { get; set; }
     public List<ClashNode> Children { get; } = new();
 }
 

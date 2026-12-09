@@ -9,7 +9,7 @@ namespace NavisEagles.Nwd.Clash;
 /// Tree: a root (class 0x35) holding tests (0x32); a test holds groups (0x34) and results (0x33).
 /// Some trailing fields of groups and results are not fully understood, so the end of each record
 /// is found from the start of the next one (class, then a printable name) and checked against
-/// the tail of the record: [assigned to][status name, or -1 for none]([u32]) [child count].
+/// the tail of the record: [assigned to][status name, or -1 for none]([group priority]) [child count].
 /// </summary>
 public sealed class ClashReader
 {
@@ -130,7 +130,13 @@ public sealed class ClashReader
             var vp = ViewpointPtr();
             int end = RecordEnd(p0, isGroup: true);
             uint nchild = U32At(end - 4);
-            var g = new ClashGroup { Name = name, Guid = guid, Comments = cms, Viewpoint = vp, CustomStatus = StatusEndingAt(end - 8, r.Pos, out _) ?? "" };
+            // the priority (0 not set, 1 high, 2 medium, 3 low) is just before the child count
+            uint priority = U32At(end - 8);
+            var g = new ClashGroup
+            {
+                Name = name, Guid = guid, Comments = cms, Viewpoint = vp, CustomStatus = StatusEndingAt(end - 8, r.Pos, out _) ?? "",
+                Priority = priority <= 3 ? (ClashPriority)priority : ClashPriority.NotSet,
+            };
             r.Pos = end;
             for (int i = 0; i < nchild; i++) g.Children.Add(Node(test, g));
             return g;
@@ -183,7 +189,7 @@ public sealed class ClashReader
         for (int k = i; k <= starts.Length && k < i + 64; k++)
         {
             int end = k < starts.Length ? starts[k] : b.Length;
-            if (end - 12 <= r.Pos) continue;
+            if (end - 12 < r.Pos) continue;     // the shortest tail: no assignee, no status name, child count
             uint nchild = U32At(end - 4);
             if (nchild < 1_000_000 && StatusEndingAt(isGroup ? end - 8 : end - 4, r.Pos, out _) != null)
                 return end;

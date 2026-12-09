@@ -43,7 +43,13 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
   - An item number `0xffffffff` means no object: the clash's object is no longer in the model (most such clashes are Resolved).
 - Some trailing fields of groups and results aren't understood, so the reader finds where each record ends from the start of the next one and checks the record's fixed tail:
   - result: `[assigned to] [status name] [u32 child count]`;
-  - group: `[string] [status name] [u32] [u32 child count]`.
+  - group: `[string] [status name] [u32 priority] [u32 child count]`.
+  The group priority is 0 when not set, 1 High, 2 Medium or 3 Low: the numbering Navisworks 2026 uses
+  (as listed in the Clashtrix plug-in's help). It agrees with the files: groups of floors, walls and ceilings
+  with no comments are 3 (Low), and the groups the consultant commented on are mostly 2 (Medium).
+  No priority of a single clash or of a test has been found; in the files seen, every clash and test has the
+  same values there, so none had one set.
+  The shortest result tail is 12 bytes (an empty assigned-to, −1 and the child count) and must be accepted.
   The status name is `−1` for none, or a status typed in Navisworks (e.g. "Pending Confirmation"), which is shown beside the built-in status.
 - A viewpoint pointer's class is 0 or 1 (both seen).
 - A viewpoint is a position, a rotation quaternion (x, y, z, w; the camera looks down its local −Z with +Y up) and a vertical field of view in radians. The model is in metres with Z up.

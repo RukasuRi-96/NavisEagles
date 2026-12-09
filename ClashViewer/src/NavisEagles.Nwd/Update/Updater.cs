@@ -36,6 +36,9 @@ public sealed class Updater
     public List<ReleaseInfo> Newer { get; private set; } = new();
     public string? StagedFolder { get; private set; }
     public DateTime? LastCheck { get; private set; }
+    /// <summary>The newest version published on GitHub, newer or not than the running one; null when
+    /// nothing has been published yet (or before the first check).</summary>
+    public Version? NewestPublished { get; private set; }
 
     /// <param name="current">The running version.</param>
     /// <param name="stagingRoot">Folder for downloads, e.g. %LOCALAPPDATA%\NavisEagles\ClashViewer\updates.</param>
@@ -62,7 +65,9 @@ public sealed class Updater
     public static readonly TimeSpan CacheAge = TimeSpan.FromHours(12);
 
     string CachePath => Path.Combine(stagingRoot, "last-check.json");
-    sealed record CheckCache(DateTime Time, List<ReleaseInfo> Releases);
+    // Newest is "" when nothing is published; it is missing (null) in caches written by 0.2.0 and 0.2.1,
+    // which are then not used, as they cannot tell "nothing published" from "nothing newer".
+    sealed record CheckCache(DateTime Time, List<ReleaseInfo> Releases, string? Newest = null);
 
     /// <summary>Start checking in the background (does nothing if a check or download is running).
     /// With <paramref name="allowCached"/>, an answer from the last <see cref="CacheAge"/> is used instead.</summary>
@@ -75,6 +80,7 @@ public sealed class Updater
             {
                 Newer = cached.Releases.Where(r => r.Version > Current).OrderByDescending(r => r.Version).ToList();
                 LastCheck = cached.Time.ToLocalTime();
+                NewestPublished = cached.Newest is { Length: > 0 } n && Version.TryParse(n, out var nv) ? nv : null;
                 State = Newer.Count > 0 ? (IsStaged(Newer[0]) ? UpdateState.Ready : UpdateState.Available) : UpdateState.UpToDate;
                 return;
             }
@@ -146,17 +152,20 @@ public sealed class Updater
         using var req = new HttpRequestMessage(HttpMethod.Get, source + "/releases?per_page=30");
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         using var res = await http.SendAsync(req, cancel);
-        if ((int)res.StatusCode == 404) return new();   // no releases yet
+        if ((int)res.StatusCode == 404) { NewestPublished = null; return new(); }   // no releases yet
         if ((int)res.StatusCode == 403 || (int)res.StatusCode == 429)
             throw new InvalidOperationException("GitHub asks to wait before checking again (too many checks from this network). Try again in an hour.");
         res.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStreamAsync(cancel));
         var list = new List<ReleaseInfo>();
+        Version? newest = null;
         foreach (var rel in doc.RootElement.EnumerateArray())
         {
             if (Bool(rel, "draft") || Bool(rel, "prerelease")) continue;
             string tag = Str(rel, "tag_name");
-            if (ParseVersion(tag) is not { } v || v <= Current) continue;
+            if (ParseVersion(tag) is not { } v) continue;
+            if (HasPackage(rel) && (newest == null || v > newest)) newest = v;
+            if (v <= Current) continue;
             string? url = null, sha = null, shaUrl = null;
             long size = 0;
             if (rel.TryGetProperty("assets", out var assets))
@@ -178,9 +187,14 @@ public sealed class Updater
             list.Add(new ReleaseInfo(v, tag, title.Length > 0 ? title : tag, Str(rel, "body"), published, url, size, sha, shaUrl));
         }
         list = list.OrderByDescending(r => r.Version).ToList();
-        WriteCache(list);
+        NewestPublished = newest;
+        WriteCache(list, newest);
         return list;
     }
+
+    static bool HasPackage(JsonElement rel) =>
+        rel.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array &&
+        assets.EnumerateArray().Any(a => Str(a, "name").Equals(AssetName, StringComparison.OrdinalIgnoreCase));
 
     CheckCache? ReadCache()
     {
@@ -189,17 +203,17 @@ public sealed class Updater
             if (!File.Exists(CachePath)) return null;
             var c = JsonSerializer.Deserialize<CheckCache>(File.ReadAllBytes(CachePath));
             var age = DateTime.UtcNow - c!.Time.ToUniversalTime();
-            return age >= TimeSpan.Zero && age < CacheAge && c.Releases != null ? c : null;
+            return age >= TimeSpan.Zero && age < CacheAge && c.Releases != null && c.Newest != null ? c : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NullReferenceException) { return null; }
     }
 
-    void WriteCache(List<ReleaseInfo> list)
+    void WriteCache(List<ReleaseInfo> list, Version? newest)
     {
         try
         {
             Directory.CreateDirectory(stagingRoot);
-            File.WriteAllBytes(CachePath, JsonSerializer.SerializeToUtf8Bytes(new CheckCache(DateTime.UtcNow, list)));
+            File.WriteAllBytes(CachePath, JsonSerializer.SerializeToUtf8Bytes(new CheckCache(DateTime.UtcNow, list, newest?.ToString(3) ?? "")));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }

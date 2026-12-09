@@ -9,6 +9,7 @@ export function notesHtml(md) {
   const inline = (s) => esc(s)
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\*([^*]+)\*/g, '<i>$1</i>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');
   const out = [];
   let list = false;
@@ -118,7 +119,10 @@ export class UpdateDialog {
         html = `<p>${cur}</p><p class="muted"><span class="spinner inline"></span> Checking GitHub for a newer version…</p>`;
         break;
       case 'uptodate':
-        html = `<p>${cur} It is the latest version.</p><div class="dlg-actions"><button class="btn" data-act="check">Check again</button></div>`;
+        html = (s.newestPublished
+          ? `<p>${cur} It is the latest version.</p>`
+          : `<p>${cur}</p><p>No version of Clash Viewer has been published on the project's GitHub releases page yet, so there is nothing to update to. Once a version is published there, it appears here with its list of changes.</p>`)
+          + '<div class="dlg-actions"><button class="btn" data-act="check">Check again</button></div>';
         break;
       case 'available':
         html = `<p>${cur} Version <b>${esc(latest.version)}</b> is available. What changed:</p><div class="notes">${notes}</div>

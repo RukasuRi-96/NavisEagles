@@ -12,6 +12,16 @@ const store = {
   set(k, v) { try { localStorage.setItem(`cv.${k}`, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 
+// the columns chosen last time; a column added in a newer version is shown once, then left to the user
+function shownAtStart() {
+  const cols = new Set(store.get('columns', ['status', 'name', 'priority', 'level', 'distance', 'item1', 'item2', 'assignedTo']));
+  if (!store.get('priorityColumnAdded', false)) {
+    cols.add('priority');
+    store.set('priorityColumnAdded', true);
+  }
+  return cols;
+}
+
 const state = {
   doc: null,
   screen: 'clashes',
@@ -21,11 +31,14 @@ const state = {
   shownIds: [],
   shownAll: [],
   selectedId: null,
+  selectedPos: null,   // which row of the list is selected: grouped by model file, a clash is listed under both its files
   statusOn: new Set(STATUSES),
-  filters: { assigned: '', file: '', level: '' },
-  groupBy: store.get('groupBy', 'group'),
-  columns: new Set(store.get('columns', ['status', 'name', 'level', 'distance', 'item1', 'item2', 'assignedTo'])),
+  filters: { assigned: '', file: '', level: '', priority: '' },
+  // 0.2.1 and earlier grouped by the Item 1 or the Item 2 file; both are now one "Model file" grouping
+  groupBy: ((g) => (g === 'file1' || g === 'file2' ? 'file' : g))(store.get('groupBy', 'group')),
+  columns: shownAtStart(),
   sort: { key: null, desc: false },
+  colWidths: store.get('colWidths', {}),   // widths the user dragged, by column
   search: '',
   collapsed: new Set(),
   tab: 'clash',
@@ -161,8 +174,9 @@ async function loadDoc() {
   state.doc = doc;
   state.details.clear();
   state.selectedId = null;
+  state.selectedPos = null;
   state.current = null;
-  state.filters = { assigned: '', file: '', level: '' };
+  state.filters = { assigned: '', file: '', level: '', priority: '' };
   const total = doc.tests.reduce((a, t) => a + t.total, 0);
   $('fileInfo').innerHTML = `<b title="${esc(doc.file)}">${esc(doc.name)}</b><span>${doc.tests.length} tests · ${total} clashes · ${doc.views} viewpoints</span>`;
   $('viewCount').textContent = doc.views;
@@ -239,7 +253,7 @@ async function selectTest(i) {
   renderFilters();
   renderTable();
   const firstRow = state.visible.find((x) => x.kind === 'result');
-  if (firstRow) selectResult(firstRow.r.id, false);
+  if (firstRow) selectResult(firstRow.r.id, false, 0);
   else clearSelection();
 }
 
@@ -267,10 +281,17 @@ function renderChips() {
 const NONE = '\u0001none';
 const filterValue = (v) => (v === NONE ? '' : v);
 
-function fillSelect(sel, label, values, current) {
+const FILTERS = [['assigned', 'fAssigned'], ['file', 'fFile'], ['level', 'fLevel'], ['priority', 'fPriority']];
+
+// High, Medium, Low, then any other value, then none (priorities are kept on clash groups in Navisworks 2026 and later)
+const PRIORITIES = ['High', 'Medium', 'Low'];
+const priorityRank = (p) => (!p ? 9 : PRIORITIES.includes(p) ? PRIORITIES.indexOf(p) : 5);
+const priorityOrder = (a, b) => priorityRank(a) - priorityRank(b) || String(a).localeCompare(String(b));
+
+function fillSelect(sel, label, values, current, order = null) {
   const counts = new Map();
   for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
-  const keys = [...counts.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : String(a).localeCompare(String(b), undefined, { numeric: true })));
+  const keys = [...counts.keys()].sort(order || ((a, b) => (a === '' ? 1 : b === '' ? -1 : String(a).localeCompare(String(b), undefined, { numeric: true }))));
   sel.innerHTML = `<option value="">${label}: all</option>` + keys.map((k) =>
     `<option value="${esc(k === '' ? NONE : k)}">${esc(k === '' ? '(none)' : k)} (${counts.get(k)})</option>`).join('');
   sel.value = current && [...sel.options].some((o) => o.value === current) ? current : '';
@@ -282,7 +303,8 @@ function renderFilters() {
   fillSelect($('fAssigned'), 'Assigned to', rs.map((r) => r.assignedTo || ''), state.filters.assigned);
   fillSelect($('fFile'), 'Model file', rs.flatMap((r) => [...new Set([r.item1.model, r.item2.model])]), state.filters.file);
   fillSelect($('fLevel'), 'Level', rs.map((r) => r.level || ''), state.filters.level);
-  for (const [k, id] of [['assigned', 'fAssigned'], ['file', 'fFile'], ['level', 'fLevel']]) state.filters[k] = $(id).value;
+  fillSelect($('fPriority'), 'Priority', rs.map((r) => r.priority || ''), state.filters.priority, priorityOrder);
+  for (const [k, id] of FILTERS) state.filters[k] = $(id).value;
   $('groupBy').value = state.groupBy;
 }
 
@@ -292,6 +314,7 @@ const COLUMNS = [
   { key: 'test', label: 'Test', width: 150, sort: (r) => r.test },
   { key: 'group', label: 'Group', width: 120, sort: (r) => r.group || '' },
   { key: 'level', label: 'Level', width: 100, sort: (r) => r.level },
+  { key: 'priority', label: 'Priority', width: 78, sort: (r) => priorityRank(r.priority) },
   { key: 'distance', label: 'Distance', width: 72, num: true, sort: (r) => r.distance },
   { key: 'item1', label: 'Item 1', sort: (r) => itemShort(r.item1) },
   { key: 'file1', label: 'Item 1 file', width: 170, sort: (r) => r.item1.model },
@@ -307,14 +330,36 @@ const COLUMNS = [
 const GROUPS = {
   // across all tests, groups of the same name in different tests stay apart
   group: { label: (r) => (r.group ? (state.testIndex === ALL ? `${r.group} · ${r.test}` : r.group) : null) },
-  file1: { label: (r) => r.item1.model || '(no file)', sort: (r) => idNum(r.item1.elementId) },
-  file2: { label: (r) => r.item2.model || '(no file)', sort: (r) => idNum(r.item2.elementId) },
+  // a clash is listed under each of its two files, Item 1 or Item 2 alike (only under the file chosen in
+  // the Model file filter, when one is), in the Element ID order of that file's elements
+  file: {
+    labels: (r) => {
+      if (state.filters.file) return [filterValue(state.filters.file) || NO_FILE];
+      const a = r.item1.model || NO_FILE;
+      const b = r.item2.model || NO_FILE;
+      return a === b ? [a] : [a, b];
+    },
+    sortIn: (file) => (r) => [idNum(ownItem(r, file).elementId), idNum(otherItem(r, file).elementId)],
+  },
   assigned: { label: (r) => r.assignedTo || '(not assigned)' },
   level: { label: (r) => r.level || '(no level)' },
+  priority: { label: (r) => r.priority || '(no priority)', order: (a, b) => priorityOrder(a === '(no priority)' ? '' : a, b === '(no priority)' ? '' : b) },
   status: { label: (r) => r.status, order: (a, b) => STATUSES.indexOf(a) - STATUSES.indexOf(b) },
   test: { label: (r) => r.test },
   none: { label: () => null },
 };
+
+const NO_FILE = '(no file)';
+const ownItem = (r, file) => ((r.item1.model || NO_FILE) === file ? r.item1 : r.item2);
+const otherItem = (r, file) => (ownItem(r, file) === r.item1 ? r.item2 : r.item1);
+
+function compareKeys(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    const c = naturalCompare(a[i], b[i]);
+    if (c) return c;
+  }
+  return 0;
+}
 
 function shownColumns() {
   const cols = COLUMNS.filter((c) => state.columns.has(c.key));
@@ -331,7 +376,7 @@ function naturalCompare(a, b) {
 
 function matches(r, q) {
   if (!q) return true;
-  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.customStatus, r.groupStatus, r.test,
+  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.customStatus, r.groupStatus, r.priority, r.test,
     ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid])]
     .join(' ').toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
@@ -344,11 +389,12 @@ function filteredRows() {
     && (!f.assigned || (r.assignedTo || '') === filterValue(f.assigned))
     && (!f.file || r.item1.model === filterValue(f.file) || r.item2.model === filterValue(f.file))
     && (!f.level || (r.level || '') === filterValue(f.level))
+    && (!f.priority || (r.priority || '') === filterValue(f.priority))
     && matches(r, q));
 }
 
 function filtersActive() {
-  return !!(state.filters.assigned || state.filters.file || state.filters.level || state.search.trim() || state.statusOn.size < STATUSES.length);
+  return !!(state.filters.assigned || state.filters.file || state.filters.level || state.filters.priority || state.search.trim() || state.statusOn.size < STATUSES.length);
 }
 
 function renderTable() {
@@ -357,71 +403,144 @@ function renderTable() {
   if (state.sort.key) {
     const c = COLUMNS.find((x) => x.key === state.sort.key);
     rows = rows.slice().sort((a, b) => naturalCompare(c.sort(a), c.sort(b)) * (state.sort.desc ? -1 : 1));
-  } else if (grouping.sort) {
-    // grouped by model file: list that file's elements in Element ID order
-    rows = rows.slice().sort((a, b) => naturalCompare(grouping.sort(a), grouping.sort(b)));
   }
   const groups = new Map();
   for (const r of rows) {
-    const name = grouping.label(r);
-    const key = name == null ? `r:${r.id}` : `g:${name}`;
-    if (!groups.has(key)) groups.set(key, { name, list: [] });
-    groups.get(key).list.push(r);
+    for (const name of grouping.labels ? grouping.labels(r) : [grouping.label(r)]) {
+      const key = name == null ? `r:${r.id}` : `g:${name}`;
+      if (!groups.has(key)) groups.set(key, { name, list: [] });
+      groups.get(key).list.push(r);
+    }
+  }
+  if (!state.sort.key && grouping.sortIn) {
+    // grouped by model file: that file's elements in Element ID order
+    for (const g of groups.values()) {
+      const key = grouping.sortIn(g.name);
+      g.list = g.list.map((r) => ({ r, k: key(r) })).sort((a, b) => compareKeys(a.k, b.k)).map((x) => x.r);
+    }
   }
   const order = [...groups.keys()];
   if (state.groupBy !== 'group' && state.groupBy !== 'none') {
     order.sort((a, b) => (grouping.order ? grouping.order(groups.get(a).name, groups.get(b).name) : naturalCompare(groups.get(a).name, groups.get(b).name)));
   }
   const visible = [];
-  const all = [];
+  const all = new Set();   // each clash once, in list order, even when it is listed under both its files
+  const byFile = !!grouping.labels;
+  // the element of the file a row is listed under, or of the file chosen in the filter, is marked in the row
+  const filterFile = state.filters.file ? filterValue(state.filters.file) : null;
   for (const key of order) {
     const g = groups.get(key);
     if (g.name != null) {
       const open = g.list.filter((r) => r.status === 'New' || r.status === 'Active').length;
-      visible.push({ kind: 'group', name: g.name, count: g.list.length, open, status: state.groupBy === 'group' ? g.list[0].groupStatus : '' });
+      const clashGroup = state.groupBy === 'group';
+      visible.push({ kind: 'group', name: g.name, count: g.list.length, open, status: clashGroup ? g.list[0].groupStatus : '', priority: clashGroup ? g.list[0].priority : '' });
     }
     for (const r of g.list) {
-      all.push(r.id);
-      if (g.name == null || !state.collapsed.has(g.name)) visible.push({ kind: 'result', r });
+      all.add(r.id);
+      if (g.name == null || !state.collapsed.has(g.name)) visible.push({ kind: 'result', r, file: byFile ? g.name : filterFile });
     }
   }
   state.visible = visible;
-  state.shownAll = all;
+  state.shownAll = [...all];
 
   const cols = shownColumns();
-  // columns without a set width (the items) share what is left, but never less than 170px each: past that the list scrolls sideways
-  $('resultsTable').style.minWidth = `${cols.reduce((a, c) => a + (c.width || 170), 0)}px`;
-  $('resultsHead').innerHTML = `<tr>${cols.map((c) => `<th data-sort="${c.key}" class="${c.num ? 'num' : ''}${state.sort.key === c.key ? ` sorted${state.sort.desc ? ' desc' : ''}` : ''}"${c.width ? ` style="width:${c.width}px"` : ''} title="Sort by ${esc(c.label)}">${esc(c.label)}</th>`).join('')}</tr>`;
-  const itemCell = (it) => `<td class="item-cell" title="${esc(`${it.label}\n${it.category}\n${it.model}`)}"><div>${esc(itemShort(it))}${it.elementId ? ` <span class="eid">${esc(it.elementId)}</span>` : ''}</div><small>${esc(it.model)}</small></td>`;
+  sizeTable(cols);
+  $('resultsHead').innerHTML = `<tr>${cols.map((c) => {
+    const w = colWidth(c);
+    return `<th data-sort="${c.key}" class="${c.num ? 'num' : ''}${state.sort.key === c.key ? ` sorted${state.sort.desc ? ' desc' : ''}` : ''}"${w ? ` style="width:${w}px"` : ''} title="Sort by ${esc(c.label)}">${esc(c.label)}<span class="col-resize" data-col="${c.key}" title="Drag to change the width · double-click for the usual width"></span></th>`;
+  }).join('')}</tr>`;
+  // own: the item is in the file the row is listed under (or chosen in the Model file filter)
+  const own = (it, file) => (file != null && (it.model || NO_FILE) === file ? ' this-file' : '');
+  const itemCell = (it, file) => `<td class="item-cell${own(it, file)}" title="${esc(`${it.label}\n${it.category}\n${it.model}`)}"><div>${esc(itemShort(it))}${it.elementId ? ` <span class="eid">${esc(it.elementId)}</span>` : ''}</div><small>${esc(it.model)}</small></td>`;
   const CELLS = {
     status: (r) => `<td title="${esc(customStatus(r) ? `${r.status} · ${customStatus(r)}` : r.status)}"><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span>${customStatus(r) ? ` <span class="custom-status">${esc(customStatus(r))}</span>` : ''}</td>`,
     name: (r) => `<td title="${esc(r.name)}">${esc(r.name)}${r.comments ? ' <span title="Has comments">💬</span>' : ''}</td>`,
     test: (r) => `<td title="${esc(r.test)}">${esc(r.test)}</td>`,
     group: (r) => `<td title="${esc(r.group)}">${esc(r.group)}</td>`,
     level: (r) => `<td title="${esc(r.level)}">${esc(r.level)}</td>`,
+    priority: (r) => `<td>${r.priority ? `<span class="priority p-${esc(r.priority)}">${esc(r.priority)}</span>` : ''}</td>`,
     distance: (r) => `<td class="num">${mm(r.distance)}</td>`,
-    item1: (r) => itemCell(r.item1),
-    item2: (r) => itemCell(r.item2),
-    file1: (r) => `<td title="${esc(r.item1.model)}">${esc(r.item1.model)}</td>`,
-    file2: (r) => `<td title="${esc(r.item2.model)}">${esc(r.item2.model)}</td>`,
-    id1: (r) => `<td class="num">${esc(r.item1.elementId)}</td>`,
-    id2: (r) => `<td class="num">${esc(r.item2.elementId)}</td>`,
+    item1: (r, f) => itemCell(r.item1, f),
+    item2: (r, f) => itemCell(r.item2, f),
+    file1: (r, f) => `<td class="${own(r.item1, f)}" title="${esc(r.item1.model)}">${esc(r.item1.model)}</td>`,
+    file2: (r, f) => `<td class="${own(r.item2, f)}" title="${esc(r.item2.model)}">${esc(r.item2.model)}</td>`,
+    id1: (r, f) => `<td class="num${own(r.item1, f)}">${esc(r.item1.elementId)}</td>`,
+    id2: (r, f) => `<td class="num${own(r.item2, f)}">${esc(r.item2.elementId)}</td>`,
     assignedTo: (r) => `<td title="${esc(r.assignedTo)}">${esc(r.assignedTo)}</td>`,
     found: (r) => `<td>${date(r.found)}</td>`,
     approvedBy: (r) => `<td title="${esc(r.approvedBy)}">${esc(r.approvedBy)}</td>`,
   };
+  let pos = 0;
   $('resultsBody').innerHTML = visible.map((v) => {
     if (v.kind === 'group') {
       const closed = state.collapsed.has(v.name);
-      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="${cols.length}"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)}${v.status ? ` <span class="custom-status">${esc(v.status)}</span>` : ''} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
+      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="${cols.length}"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)}${v.priority ? ` <span class="priority p-${esc(v.priority)}">${esc(v.priority)}</span>` : ''}${v.status ? ` <span class="custom-status">${esc(v.status)}</span>` : ''} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
     }
     const r = v.r;
-    return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}" data-id="${r.id}">${cols.map((c) => CELLS[c.key](r)).join('')}</tr>`;
+    return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}" data-id="${r.id}" data-pos="${pos++}">${cols.map((c) => CELLS[c.key](r, v.file)).join('')}</tr>`;
   }).join('');
   $('noResults').hidden = rows.length > 0;
   const hidden = state.results.length - rows.length;
   $('resultsFoot').textContent = `${rows.length} of ${state.results.length} clashes shown${hidden ? ` (${hidden} hidden by filters)` : ''}`;
   $('btnClearFilters').hidden = !filtersActive();
+}
+
+const colWidth = (c) => state.colWidths[c.key] || c.width;
+
+// Columns without a width (the items, until dragged) share what is left, but never less than 170px
+// each: past that the list scrolls sideways. When every column has a width, the table is exactly as
+// wide as they add up to, so dragging one edge moves only that edge.
+function sizeTable(cols) {
+  const t = $('resultsTable');
+  const sum = cols.reduce((a, c) => a + (colWidth(c) || 170), 0);
+  const fixed = cols.every((c) => colWidth(c));
+  t.style.width = fixed ? `${sum}px` : '';
+  t.style.minWidth = fixed ? '' : `${sum}px`;
+}
+
+// drag the right edge of a column heading to change its width; double-click it for the usual width
+function bindColumnResize() {
+  const head = $('resultsHead');
+  head.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.col-resize');
+    if (!grip || e.button !== 0) return;
+    e.preventDefault();
+    const th = grip.parentElement;
+    const key = grip.dataset.col;
+    const cols = shownColumns();
+    const startX = e.clientX;
+    const startW = th.getBoundingClientRect().width;
+    grip.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing-col');
+    let w = startW;
+    const moveTo = (ev) => {
+      w = Math.round(Math.max(40, Math.min(1200, startW + ev.clientX - startX)));
+      th.style.width = `${w}px`;
+      state.colWidths[key] = w;
+      sizeTable(cols);
+    };
+    const done = () => {
+      grip.removeEventListener('pointermove', moveTo);
+      document.body.classList.remove('resizing-col');
+      store.set('colWidths', state.colWidths);
+    };
+    grip.addEventListener('pointermove', moveTo);
+    grip.addEventListener('pointerup', done, { once: true });
+    grip.addEventListener('pointercancel', done, { once: true });
+  });
+  head.addEventListener('dblclick', (e) => {
+    const grip = e.target.closest('.col-resize');
+    if (!grip) return;
+    delete state.colWidths[grip.dataset.col];
+    store.set('colWidths', state.colWidths);
+    renderTable();
+  });
+}
+
+function resetColumnWidths() {
+  state.colWidths = {};
+  store.set('colWidths', state.colWidths);
+  renderTable();
 }
 
 function renderColumnMenu() {
@@ -431,7 +550,7 @@ function renderColumnMenu() {
 }
 
 function clearFilters() {
-  state.filters = { assigned: '', file: '', level: '' };
+  state.filters = { assigned: '', file: '', level: '', priority: '' };
   state.search = '';
   $('resultFilter').value = '';
   state.statusOn = new Set(STATUSES);
@@ -442,6 +561,7 @@ function clearFilters() {
 
 function clearSelection() {
   state.selectedId = null;
+  state.selectedPos = null;
   state.current = null;
   $('tabBody').innerHTML = '<p class="muted pad">Select a clash.</p>';
   navLoader?.stop();
@@ -504,12 +624,14 @@ function setViewMode(mode) {
   if (state.current) (mode === 'navis' ? showNavisworksView : showClashScene)();
 }
 
-async function selectResult(id, scroll = true) {
+async function selectResult(id, scroll = true, pos = null) {
   state.selectedId = id;
+  state.selectedPos = pos;
+  let scrolled = false;
   for (const tr of document.querySelectorAll('#resultsBody tr.row')) {
     const on = Number(tr.dataset.id) === id;
     tr.classList.toggle('selected', on);
-    if (on && scroll) tr.scrollIntoView({ block: 'nearest' });
+    if (on && scroll && !scrolled && (pos == null || Number(tr.dataset.pos) === pos)) { tr.scrollIntoView({ block: 'nearest' }); scrolled = true; }
   }
   const token = ++selectResult.token;
   $('viewerMsg').hidden = true;
@@ -631,6 +753,7 @@ function renderDetails(d) {
       <dt>Clash</dt><dd><b>${esc(s.name)}</b>${s.group ? ` <span class="muted">in group ${esc(s.group)}</span>` : ''}</dd>
       <dt>Status</dt><dd><span class="status"><span class="dot s-${s.status}"></span>${s.status}</span>${s.customStatus ? ` <span class="custom-status">${esc(s.customStatus)}</span>` : ''}</dd>
       ${kv('Group status', s.groupStatus)}
+      ${s.priority ? `<dt>Priority</dt><dd><span class="priority p-${esc(s.priority)}">${esc(s.priority)}</span>${s.group ? ' <span class="muted">(set on the group)</span>' : ''}</dd>` : ''}
       ${kv('Distance', mm(s.distance, 1))}
       ${kv('Level', s.level)}
       ${kv('Found', date(s.found))}
@@ -688,9 +811,10 @@ function propsHtml(cats, filter) {
 function move(delta) {
   const rows = state.visible.filter((v) => v.kind === 'result');
   if (!rows.length) return;
-  let i = rows.findIndex((v) => v.r.id === state.selectedId);
+  // a clash can be listed twice (under both its files): carry on from the row that was picked
+  let i = rows[state.selectedPos]?.r.id === state.selectedId ? state.selectedPos : rows.findIndex((v) => v.r.id === state.selectedId);
   i = i < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, i + delta));
-  selectResult(rows[i].r.id);
+  selectResult(rows[i].r.id, true, i);
 }
 
 // ---------- export ----------
@@ -783,7 +907,7 @@ function bind() {
   for (const b of document.querySelectorAll('#modes button')) b.onclick = () => setScreen(b.dataset.mode);
   $('testFilter').oninput = renderTests;
   $('resultFilter').oninput = (e) => { state.search = e.target.value; renderTable(); };
-  for (const [k, id] of [['assigned', 'fAssigned'], ['file', 'fFile'], ['level', 'fLevel']]) {
+  for (const [k, id] of FILTERS) {
     $(id).onchange = (e) => { state.filters[k] = e.target.value; e.target.classList.toggle('active', !!e.target.value); renderTable(); };
   }
   $('groupBy').onchange = (e) => {
@@ -803,11 +927,12 @@ function bind() {
       return;
     }
     const tr = e.target.closest('tr.row');
-    if (tr) selectResult(Number(tr.dataset.id), false);
+    if (tr) selectResult(Number(tr.dataset.id), false, Number(tr.dataset.pos));
   };
+  bindColumnResize();
   $('resultsHead').onclick = (e) => {
     const th = e.target.closest('th');
-    if (!th) return;
+    if (!th || e.target.closest('.col-resize')) return;   // the edge resizes, it does not sort
     const k = th.dataset.sort;
     if (state.sort.key === k) {
       if (state.sort.desc) state.sort = { key: null, desc: false }; else state.sort.desc = true;
@@ -815,6 +940,7 @@ function bind() {
     renderTable();
   };
   bindMenu('columnMenu', renderColumnMenu);
+  $('btnResetWidths').onclick = resetColumnWidths;
   $('columnList').onchange = (e) => {
     const k = e.target.dataset.col;
     if (!k) return;
