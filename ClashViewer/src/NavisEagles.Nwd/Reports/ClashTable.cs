@@ -65,12 +65,12 @@ public static class ClashTable
         }
     }
 
-    public static byte[] Csv(NwdDocument doc)
+    public static byte[] Csv(NwdDocument doc, IEnumerable<ClashResult>? results = null)
     {
         var sb = new System.Text.StringBuilder();
         void Line(IEnumerable<string> cells) => sb.Append(string.Join(",", cells.Select(Quote))).Append("\r\n");
         Line(Columns);
-        foreach (var row in Rows(doc)) Line(row);
+        foreach (var row in Rows(doc, results)) Line(row);
         var bom = new System.Text.UTF8Encoding(true);
         return [.. bom.GetPreamble(), .. bom.GetBytes(sb.ToString())];
     }
@@ -78,14 +78,14 @@ public static class ClashTable
     static string Quote(string s) =>
         s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
 
-    public static byte[] Xlsx(NwdDocument doc)
+    public static byte[] Xlsx(NwdDocument doc, IEnumerable<ClashResult>? results = null)
     {
         var x = new XlsxWriter();
         var summary = new List<string[]> { SummaryColumns };
         summary.AddRange(SummaryRows(doc));
         x.AddSheet("Summary", summary, numericColumns: [3, 5, 6, 7, 8, 9, 10]);
         var rows = new List<string[]> { Columns };
-        rows.AddRange(Rows(doc));
+        rows.AddRange(Rows(doc, results));
         x.AddSheet("Clashes", rows, numericColumns: [4, 10, 11, 12]);
         return x.Save();
     }

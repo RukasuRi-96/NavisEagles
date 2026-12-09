@@ -27,6 +27,7 @@ Inside a section, `f64` and `u64` values are aligned to 8 bytes from the start o
 | `LcOaPartitionProps` | Property categories, one per empty attribute slot of the tree, in tree order | `Model/PropertyStore.cs` |
 | `LcOpNwdFragments` | Which geometry each tree node draws, with transforms, colours and bounding boxes | `Model/Fragments.cs` |
 | `LcOpNwdGeometry` | Triangle meshes | `Model/GeometryStore.cs` |
+| `LcOpSavedViewsElement` | Saved viewpoints and folders, with cameras, section planes, markups and comments | `Views/SavedViews.cs` |
 
 ## Objects
 
@@ -53,3 +54,23 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then `C` pointing to mesh blob `C − 1`).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, then the triangle corner list.
   See `MeshDecoder` in `GeometryStore.cs`. Meshes that fail to decode are drawn as boxes.
+
+## Saved viewpoints (`Views/SavedViews.cs`)
+
+- The section starts with a `u32` count of top-level items. Each item is a `u32` kind (0 viewpoint, 4 folder), its name, a `u32`, a 16-byte GUID and a `u32`.
+  A folder then has a `u32` child count and its children, in the same layout.
+- A viewpoint's camera: a `u32` object id, a `u32` class (0 or 1), then `f64`: position (3), rotation quaternion (4), aspect ratio, a height or field of view, near, far, and 6 values not used.
+  - The height or field of view is the vertical field of view in radians for a perspective camera, and the view height in metres for an orthographic one.
+    Clash Viewer takes a camera as perspective when that value is between 0 and 3, near is above 0 and far is more than 50 × near.
+  - Navisworks doesn't clip an orthographic view at the camera position, so plan views often have the camera below the ground.
+- A variable-length block follows. The section planes are found by looking for a `u32` 6 (the plane count) followed by an enabled flag (0 or 1), an alignment (0 to 12) and a unit normal.
+  Each of the 6 planes is: `u32` enabled, `u32` alignment, then `f64` point (3), normal (3) and an in-plane axis (3).
+  The point is the foot of the plane from the origin (distance × normal). The kept side is where normal · (x − point) ≥ 0.
+- 0x90 bytes later come the markups: a `u32` count, then per markup a `u32` type:
+  - 4: text: the text, then `f64` x and y.
+  - 0 (line), 1 (ellipse), 5 (arrow, head at the second point), 6, 7: two points (`f64` × 4).
+  - 2 (cloud), 3 (freehand): a `u32` point count, then the points.
+  - Each ends with a style: `u32` thickness, `f64` red, green and blue (0 to 1), and a `u32` line pattern.
+  - Points are in the camera's view plane: x from −w/2 to w/2 and y from −h/2 to h/2, where h is the view's height at distance 1 (perspective) or in metres (orthographic) and w = h × aspect.
+- Then the comments: a `u32` count, each in the Clash Detective comment layout (author, text, time, status, id). The test file had no viewpoint comments, so this part is unconfirmed.
+- Not read yet: hidden objects, colour and transparency overrides, and a viewpoint's own section box.

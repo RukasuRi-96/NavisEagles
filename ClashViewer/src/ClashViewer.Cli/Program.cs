@@ -120,7 +120,11 @@ int Serve(string file)
 {
     int port = int.TryParse(Opt("--port"), out var p) ? p : 5178;
     string ui = Opt("--ui") ?? FindUi();
-    using var api = new ViewerApi { SettingsDirectory = Opt("--settings") };
+    // --update-source <url> (for testing the Update dialog against a local copy of the releases API)
+    var updater = Opt("--update-source") is { } src
+        ? new NavisEagles.Nwd.Update.Updater(new Version(Opt("--version") ?? "0.1.0"), Path.Combine(Path.GetTempPath(), "clashview-updates"), Path.GetTempPath(), src)
+        : null;
+    using var api = new ViewerApi { SettingsDirectory = Opt("--settings"), Updates = updater };
     api.Open(Path.GetFullPath(file));
     var listener = new HttpListener();
     listener.Prefixes.Add($"http://127.0.0.1:{port}/");

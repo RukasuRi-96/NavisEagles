@@ -4,6 +4,8 @@ using System.Text.Json;
 using NavisEagles.Nwd.Clash;
 using NavisEagles.Nwd.Model;
 using NavisEagles.Nwd.Reports;
+using NavisEagles.Nwd.Update;
+using NavisEagles.Nwd.Views;
 
 namespace NavisEagles.Nwd.Api;
 
@@ -28,8 +30,15 @@ public sealed class ViewerApi : IDisposable
     string state = "empty", stage = "", error = "", file = "";
     double fraction;
     int generation;
+    readonly Dictionary<string, CancellationTokenSource> sceneChannels = new();
 
     public NwdDocument? Document => doc;
+
+    /// <summary>Checks for and downloads new versions; null where updating is not offered.</summary>
+    public Updater? Updates { get; init; }
+
+    /// <summary>Installs a downloaded update (the desktop app closes and restarts); null where not possible.</summary>
+    public Action<string>? ApplyUpdate { get; init; }
 
     /// <summary>Folder for the recent-files list; null keeps no list.</summary>
     public string? SettingsDirectory { get; init; }
@@ -118,6 +127,7 @@ public sealed class ViewerApi : IDisposable
             if (seg.Length < 2 || seg[0] != "api") return ApiResponse.Error(404, "Not found");
             if (seg[1] == "status") return Status();
             if (seg[1] == "recent") return ApiResponse.Json(Recent());
+            if (seg[1] == "update") return Update(method, seg.Length > 2 ? seg[2] : "");
             if (seg[1] == "open" && method == "POST")
             {
                 var req = JsonSerializer.Deserialize<OpenRequest>(body ?? [], JsonOptions);
@@ -130,6 +140,14 @@ public sealed class ViewerApi : IDisposable
             switch (seg[1])
             {
                 case "doc": return Doc(d);
+                case "results" when seg.Length == 2:
+                    return ApiResponse.Json(d.Clashes.AllResults.Select(r => Summary(d, r)));
+                case "scene" when method == "POST":
+                    return Scene(d, JsonSerializer.Deserialize<SceneRequest>(body ?? [], JsonOptions) ?? new SceneRequest());
+                case "views" when seg.Length == 2:
+                    return ApiResponse.Json(new { warning = d.Views.Warning, count = d.Views.All.Count, items = d.Views.Items.Select(ViewTree) });
+                case "views" when seg.Length == 3 && int.TryParse(seg[2], out int vid):
+                    return d.Views[vid] is { } view ? ApiResponse.Json(ViewDetail(view)) : ApiResponse.Error(404, "No such viewpoint.");
                 case "tests" when seg.Length == 4 && seg[3] == "results" && int.TryParse(seg[2], out int ti):
                     if (ti < 0 || ti >= d.Clashes.Tests.Count) return ApiResponse.Error(404, "No such test.");
                     return ApiResponse.Json(d.Clashes.Tests[ti].Results.Select(r => Summary(d, r)));
@@ -157,6 +175,137 @@ public sealed class ViewerApi : IDisposable
     }
 
     public sealed record OpenRequest(string? Path);
+
+    /// <summary>A camera view to draw (see <see cref="ViewRequest"/>), and the clash whose items to highlight.</summary>
+    public sealed class SceneRequest
+    {
+        public string? Channel { get; init; }
+        public double[]? Position { get; init; }
+        public double[]? Direction { get; init; }
+        public double[]? Up { get; init; }
+        public bool Orthographic { get; init; }
+        public double Fov { get; init; } = Math.PI / 4;
+        public double Height { get; init; } = 10;
+        public double Aspect { get; init; } = 1.6;
+        public double[][]? Planes { get; init; }
+        public double[]? BoxMin { get; init; }
+        public double[]? BoxMax { get; init; }
+        public int? Clash { get; init; }
+        public int Budget { get; init; } = 1_500_000;
+        public double MinSize { get; init; } = 0.003;
+        public double[]? Origin { get; init; }
+    }
+
+    ApiResponse Scene(NwdDocument d, SceneRequest q)
+    {
+        if (q.Position is not { Length: 3 } || q.Direction is not { Length: 3 } || q.Up is not { Length: 3 })
+            return ApiResponse.Error(400, "Camera missing.");
+        if (d.Geometry == null) return ApiResponse.Error(409, "This file has no geometry to show.");
+        int[]? i1 = null, i2 = null;
+        if (q.Clash is int cid && byId.TryGetValue(cid, out var res))
+        {
+            i1 = new[] { res.Item1.Comp, res.Item1.Leaf }.Where(n => n >= 0).Distinct().ToArray();
+            i2 = new[] { res.Item2.Comp, res.Item2.Leaf }.Where(n => n >= 0).Distinct().ToArray();
+        }
+        // a newer request on the same channel (the same 3D view) makes this one pointless
+        var cts = new CancellationTokenSource();
+        string channel = q.Channel ?? "";
+        lock (sceneChannels)
+        {
+            if (sceneChannels.TryGetValue(channel, out var old)) old.Cancel();
+            sceneChannels[channel] = cts;
+        }
+        try
+        {
+            var bytes = ViewSceneBuilder.Build(d, new ViewRequest
+            {
+                Position = q.Position, Direction = q.Direction, Up = q.Up, Orthographic = q.Orthographic,
+                Fov = q.Fov, Height = q.Height, Aspect = q.Aspect, Planes = q.Planes, BoxMin = q.BoxMin, BoxMax = q.BoxMax,
+                Item1 = i1, Item2 = i2, Budget = Math.Clamp(q.Budget, 10_000, 6_000_000), MinSize = Math.Clamp(q.MinSize, 0, 0.5),
+                Origin = q.Origin,
+            }, cts.Token, out _);
+            return new ApiResponse(200, "application/octet-stream", bytes);
+        }
+        catch (OperationCanceledException)
+        {
+            return ApiResponse.Error(409, "Cancelled");
+        }
+        finally
+        {
+            lock (sceneChannels)
+                if (sceneChannels.TryGetValue(channel, out var cur) && cur == cts) sceneChannels.Remove(channel);
+            cts.Dispose();
+        }
+    }
+
+    ApiResponse Update(string method, string action)
+    {
+        var u = Updates;
+        if (u == null) return ApiResponse.Json(new { supported = false });
+        if (method == "POST")
+        {
+            switch (action)
+            {
+                case "check": u.BeginCheck(); break;
+                case "download": u.BeginDownload(); break;
+                case "apply" when u.State == UpdateState.Ready && u.StagedFolder != null && ApplyUpdate != null:
+                    ApplyUpdate(u.StagedFolder);
+                    return ApiResponse.Json(new { supported = true, restarting = true });
+                case "apply":
+                    return ApiResponse.Error(409, ApplyUpdate == null ? "Installing updates is only possible in the desktop app." : "The update is not downloaded yet.");
+                default: return ApiResponse.Error(404, "Not found");
+            }
+        }
+        return ApiResponse.Json(new
+        {
+            supported = true,
+            current = u.Current.ToString(3),
+            state = u.State.ToString().ToLowerInvariant(),
+            fraction = u.Fraction,
+            error = u.Error,
+            lastCheck = u.LastCheck,
+            canApply = ApplyUpdate != null,
+            releases = u.Newer.Select(r => new { version = r.Version.ToString(3), name = r.Name, notes = r.Notes, published = r.Published }),
+        });
+    }
+
+    static object Camera(Viewpoint vp) => new
+    {
+        position = vp.Position,
+        direction = vp.Direction,
+        up = vp.Up,
+        orthographic = vp.Projection == Projection.Orthographic,
+        fov = vp.FieldOfView,
+        height = vp.ViewHeight,
+        aspect = vp.AspectRatio,
+    };
+
+    static object ViewTree(SavedItem item) => item switch
+    {
+        SavedFolder f => new { type = "folder", name = f.Name, children = f.Children.Select(ViewTree).ToList() } as object,
+        SavedView v => new
+        {
+            type = "view", id = v.Id, name = v.Name, markups = v.Redlines.Count, comments = v.Comments.Count,
+            sections = v.Planes.Count, note = v.Notes.FirstOrDefault() ?? v.Comments.FirstOrDefault()?.Body ?? "",
+        },
+        _ => new { type = "unknown", name = item.Name },
+    };
+
+    static object ViewDetail(SavedView v) => new
+    {
+        id = v.Id,
+        name = v.Name,
+        folders = v.Folders,
+        camera = Camera(v.Camera),
+        planes = v.Planes.Select(p => p.Point.Concat(p.Normal).ToArray()),
+        redlines = v.Redlines.Select(r => new
+        {
+            kind = r.Kind.ToString().ToLowerInvariant(), points = r.Points, text = r.Text,
+            color = $"#{r.Color:x6}", thickness = r.Thickness,
+        }),
+        notes = v.Notes,
+        comments = v.Comments.Select(c => new { author = c.Author, body = c.Body, time = c.Time }),
+    };
     public sealed record ExportRequest(int[]? Ids, Dictionary<string, string>? Snapshots);
 
     ApiResponse Status()
@@ -187,6 +336,7 @@ public sealed class ViewerApi : IDisposable
             models,
             objects = d.Tree.Count,
             hasGeometry = d.Geometry != null,
+            views = d.Views.All.Count,
             warnings = d.Warnings,
             tests,
         });
@@ -201,6 +351,8 @@ public sealed class ViewerApi : IDisposable
     static object Summary(NwdDocument d, ClashResult r) => new
     {
         id = r.Id,
+        test = r.Test.Name,
+        testIndex = d.Clashes.Tests.IndexOf(r.Test),
         name = r.Name,
         group = r.Group?.Name,
         status = r.Status.ToString(),
@@ -242,7 +394,7 @@ public sealed class ViewerApi : IDisposable
             boxMax = r.BoxMax,
             approved = r.Approved,
             resolved = r.Resolved,
-            viewpoint = vp == null ? null : new { position = vp.Position, direction = vp.Direction, up = vp.Up, fov = vp.FieldOfView },
+            viewpoint = vp == null ? null : Camera(vp),
             comments = r.Comments.Select(c => new { author = c.Author, body = c.Body, time = c.Time }),
             item1 = Item(r.Item1),
             item2 = Item(r.Item2),
@@ -268,8 +420,8 @@ public sealed class ViewerApi : IDisposable
         string stem = Path.GetFileNameWithoutExtension(d.Path) + " clashes";
         return format switch
         {
-            "xlsx" => new ApiResponse(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ClashTable.Xlsx(d), stem + ".xlsx"),
-            "csv" => new ApiResponse(200, "text/csv; charset=utf-8", ClashTable.Csv(d), stem + ".csv"),
+            "xlsx" => new ApiResponse(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ClashTable.Xlsx(d, only), stem + ".xlsx"),
+            "csv" => new ApiResponse(200, "text/csv; charset=utf-8", ClashTable.Csv(d, only), stem + ".csv"),
             "bcf" => new ApiResponse(200, "application/octet-stream", BcfWriter.Write(d, only, snap), stem + ".bcfzip"),
             "html" => new ApiResponse(200, "text/html; charset=utf-8", HtmlReport.Write(d, only, snap), stem + ".html"),
             _ => ApiResponse.Error(400, "Unknown export format."),

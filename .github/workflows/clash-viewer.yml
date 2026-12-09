@@ -2,6 +2,8 @@ name: Clash Viewer
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']          # a version tag (v0.2.0) also publishes a release; path filters do not apply to tags
     paths: ['ClashViewer/**', '.github/workflows/clash-viewer.yml']
   pull_request:
     paths: ['ClashViewer/**', '.github/workflows/clash-viewer.yml']
@@ -28,10 +30,26 @@ jobs:
       - name: Unit tests
         run: dotnet test tests/NavisEagles.Nwd.Tests -c Release
 
+      - name: Version
+        id: version
+        run: |
+          # A version tag sets the version the program reports (the updater compares it with the releases);
+          # other builds keep the version in Directory.Build.props.
+          $v = ''
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $v = $env:GITHUB_REF_NAME.Substring(1)
+            if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Tag $env:GITHUB_REF_NAME is not a version such as v0.2.0." }
+          } else {
+            $v = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Output "Building version $v"
+
       - name: Publish (desktop app and command-line tool in one folder)
         run: |
-          dotnet publish src/ClashViewer.App -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish/ClashViewer
-          dotnet publish src/ClashViewer.Cli -c Release -r win-x64 --self-contained true -p:DebugType=none -o publish/ClashViewer
+          $v = '${{ steps.version.outputs.version }}'
+          dotnet publish src/ClashViewer.App -c Release -r win-x64 --self-contained true -p:DebugType=none -p:Version=$v -o publish/ClashViewer
+          dotnet publish src/ClashViewer.Cli -c Release -r win-x64 --self-contained true -p:DebugType=none -p:Version=$v -o publish/ClashViewer
           Copy-Item ../README.md publish/ClashViewer/README.md
           Get-ChildItem publish/ClashViewer -Filter *.xml | Remove-Item
 
@@ -43,6 +61,31 @@ jobs:
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Clash Viewer did not finish its self-test in 3 minutes.' }
           Get-Content (Join-Path $out 'selftest.txt')
           if ($p.ExitCode -ne 0) { throw "Clash Viewer self-test failed (exit code $($p.ExitCode))." }
+
+      - name: Self-test updating (replace a running copy)
+        run: |
+          # an "installed" copy that is open while the "downloaded" copy installs itself over it
+          $inst = Join-Path $env:RUNNER_TEMP 'installed'
+          $stage = Join-Path $env:RUNNER_TEMP 'staged'
+          Copy-Item publish/ClashViewer $inst -Recurse
+          Copy-Item publish/ClashViewer $stage -Recurse
+          Set-Content (Join-Path $stage 'ui/new-in-update.txt') 'new'
+          Set-Content (Join-Path $inst 'ui/removed-by-update.txt') 'old'
+          $old = Start-Process -FilePath (Join-Path $inst 'ClashViewer.exe') -PassThru
+          Start-Sleep 5
+          $upd = Start-Process -FilePath (Join-Path $stage 'ClashViewer.exe') -ArgumentList '--apply-update', "`"$inst`"", '--wait-pid', $old.Id -PassThru
+          $null = $upd.Handle
+          Start-Sleep 3
+          if ($upd.HasExited) { throw 'The installer did not wait for the open copy to close.' }
+          $null = $old.CloseMainWindow()
+          if (-not $upd.WaitForExit(120000)) { $upd.Kill(); throw 'The installer did not finish in 2 minutes.' }
+          Start-Sleep 3
+          $restarted = Get-CimInstance Win32_Process -Filter "Name = 'ClashViewer.exe'" | Where-Object { $_.CommandLine -like '*--updated*' }
+          Get-Process ClashViewer -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path (Join-Path $inst 'ui/new-in-update.txt'))) { throw 'The new files were not installed.' }
+          if (Test-Path (Join-Path $inst 'ui/removed-by-update.txt')) { throw 'A page file the new version no longer has was left behind.' }
+          if (-not $restarted) { throw 'The updated program was not started again.' }
+          Write-Output 'Installed over the open copy and restarted it.'
 
       - name: Self-test the command-line tool
         run: |
@@ -64,3 +107,45 @@ jobs:
           name: selftest
           path: ClashViewer/selftest
           if-no-files-found: ignore
+
+  release:
+    # Runs only for a version tag, after the build and its self-tests passed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClashViewer-win-x64
+          path: package
+
+      - name: Zip, checksum and release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test -f package/ClashViewer.exe
+          (cd package && zip -qr -X ../ClashViewer-win-x64.zip .)
+          sha256sum ClashViewer-win-x64.zip > ClashViewer-win-x64.zip.sha256
+          cat ClashViewer-win-x64.zip.sha256
+          # the section of CHANGELOG.md under "## 0.2.0" (or "## [0.2.0]"), up to the next "## "
+          v="${TAG#v}"
+          awk -v v="$v" '
+            /^## / { on = ($0 ~ "^## \\[?" v "\\]?([ -]|$)"); if (on) { found = 1; next } }
+            on { print }
+            END { if (!found) exit 1 }
+          ' ClashViewer/CHANGELOG.md > notes.md || { echo "CHANGELOG.md has no section for $v"; exit 1; }
+          cat notes.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" ClashViewer-win-x64.zip ClashViewer-win-x64.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --title "Clash Viewer ${TAG#v}" --notes-file notes.md --verify-tag

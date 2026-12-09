@@ -18,6 +18,12 @@ export async function getBuffer(path) {
   return (await check(await fetch(path, { cache: 'no-store' }))).arrayBuffer();
 }
 
+export async function postBuffer(path, body) {
+  return (await check(await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store',
+  }))).arrayBuffer();
+}
+
 export async function postJson(path, body) {
   return (await check(await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),

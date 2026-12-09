@@ -1,25 +1,44 @@
 import * as api from './api.js';
-import { ClashView, parseScene } from './viewer3d.js';
+import { Viewer3D, parseScene, clashCameras } from './viewer3d.js';
+import { ViewLoader, sceneStatus } from './loader.js';
+import { ViewsScreen } from './views.js';
+import { UpdateDialog } from './update.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
+const ALL = -1;
 const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(`cv.${k}`); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(`cv.${k}`, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+};
 
 const state = {
   doc: null,
+  screen: 'clashes',
   testIndex: -1,
   results: [],
   visible: [],
+  shownIds: [],
+  shownAll: [],
   selectedId: null,
   statusOn: new Set(STATUSES),
+  filters: { assigned: '', file: '', level: '' },
+  groupBy: store.get('groupBy', 'group'),
+  columns: new Set(store.get('columns', ['status', 'name', 'level', 'distance', 'item1', 'item2', 'assignedTo'])),
   sort: { key: null, desc: false },
   search: '',
   collapsed: new Set(),
   tab: 'clash',
   details: new Map(),
   loadToken: 0,
+  viewMode: store.get('viewMode', 'clash'),
+  current: null,
+  pivotSet: false,
 };
 
 let viewer = null;
+let navLoader = null;
+let views = null;
 
 // ---------- helpers ----------
 
@@ -28,8 +47,7 @@ function esc(s) {
 }
 function mm(m, digits = 0) {
   if (m == null) return '';
-  const v = m * 1000;
-  return `${v.toFixed(digits)} mm`;
+  return `${(m * 1000).toFixed(digits)} mm`;
 }
 function date(d) {
   if (!d) return '';
@@ -50,7 +68,7 @@ async function copy(text, what) {
     await navigator.clipboard.writeText(text);
     toast(`${what} ${text} copied`);
   } catch {
-    toast(`Could not copy; select the text and press Ctrl+C`);
+    toast('Could not copy; select the text and press Ctrl+C');
   }
 }
 function itemText(it) {
@@ -59,12 +77,36 @@ function itemText(it) {
 function itemShort(it) {
   return it.typeName || it.name;
 }
+function idNum(id) {
+  const n = Number(id);
+  return id === '' || id == null || Number.isNaN(n) ? String(id ?? '') : n;
+}
 
 // ---------- screens ----------
 
 function show(screen) {
-  for (const id of ['empty', 'loading', 'error', 'workspace']) $(id).hidden = id !== screen;
-  $('btnExport').disabled = screen !== 'workspace';
+  for (const id of ['empty', 'loading', 'error', 'workspace', 'viewsWorkspace']) $(id).hidden = true;
+  if (screen === 'workspace') $(state.screen === 'views' ? 'viewsWorkspace' : 'workspace').hidden = false;
+  else $(screen).hidden = false;
+  const open = screen === 'workspace';
+  $('btnExport').disabled = !open;
+  $('modes').hidden = !open;
+}
+
+function setScreen(name) {
+  state.screen = name;
+  for (const b of document.querySelectorAll('#modes button')) b.setAttribute('aria-selected', String(b.dataset.mode === name));
+  if (!state.doc) return;
+  $('workspace').hidden = name !== 'clashes';
+  $('viewsWorkspace').hidden = name !== 'views';
+  if (name === 'views') {
+    navLoader?.stop();
+    views.show().catch((e) => toast(e.message, 5000));
+  } else {
+    views.hide();
+    viewer?.resize();
+    if (state.viewMode === 'navis' && state.current) showNavisworksView();
+  }
 }
 
 async function pollStatus() {
@@ -114,19 +156,30 @@ async function loadDoc() {
   state.doc = doc;
   state.details.clear();
   state.selectedId = null;
+  state.current = null;
+  state.filters = { assigned: '', file: '', level: '' };
   const total = doc.tests.reduce((a, t) => a + t.total, 0);
-  $('fileInfo').innerHTML = `<b title="${esc(doc.file)}">${esc(doc.name)}</b><span>${doc.tests.length} tests · ${total} clashes · ${doc.models.length} models</span>`;
+  $('fileInfo').innerHTML = `<b title="${esc(doc.file)}">${esc(doc.name)}</b><span>${doc.tests.length} tests · ${total} clashes · ${doc.views} viewpoints</span>`;
+  $('viewCount').textContent = doc.views;
   document.title = `${doc.name} - Clash Viewer`;
+  if (!doc.tests.length && doc.views) state.screen = 'views';
   show('workspace');
-  if (!viewer) viewer = new ClashView($('canvas3d'));
+  if (!viewer) initViewer();
+  navLoader.stop();
   viewer.clear();
   viewer.render();
+  await views.reset(doc.views);
+  setScreen(state.screen);
   renderTests();
   if (doc.warnings.length) toast(doc.warnings.join(' '), 6000);
   if (!doc.tests.length) {
     $('testName').textContent = 'No clash tests in this file';
-    $('testMeta').textContent = 'Clash Detective results are only in NWD files saved after running the tests in Navisworks Manage.';
+    $('testMeta').textContent = doc.views
+      ? 'This file has saved viewpoints: see Viewpoints at the top.'
+      : 'Clash Detective results are only in NWD files saved after running the tests in Navisworks Manage.';
     $('resultsBody').innerHTML = '';
+    state.results = [];
+    renderFilters();
     return;
   }
   const first = doc.tests.findIndex((t) => t.total > 0);
@@ -139,12 +192,19 @@ function renderTests() {
   const ul = $('testList');
   const f = $('testFilter').value.trim().toLowerCase();
   ul.innerHTML = '';
-  state.doc.tests.forEach((t, i) => {
-    if (f && !t.name.toLowerCase().includes(f)) return;
+  const tests = state.doc.tests;
+  const entries = tests.map((t, i) => ({ t, i }));
+  if (tests.length > 1) {
+    const counts = {};
+    for (const s of STATUSES) counts[s] = tests.reduce((a, t) => a + (t.counts[s] || 0), 0);
+    entries.unshift({ t: { name: 'All tests', total: tests.reduce((a, t) => a + t.total, 0), counts }, i: ALL });
+  }
+  for (const { t, i } of entries) {
+    if (f && i !== ALL && !t.name.toLowerCase().includes(f)) continue;
     const li = document.createElement('li');
     li.setAttribute('role', 'option');
     li.setAttribute('aria-selected', String(i === state.testIndex));
-    li.dataset.index = i;
+    if (i === ALL) li.className = 'all-tests';
     const bar = STATUSES.map((s) => t.counts[s] ? `<span class="s-${s}" style="flex:${t.counts[s]}" title="${s}: ${t.counts[s]}"></span>` : '').join('');
     const open = (t.counts.New || 0) + (t.counts.Active || 0);
     li.innerHTML = `<div class="t-name">${esc(t.name)}</div>
@@ -152,19 +212,26 @@ function renderTests() {
       <div class="bar">${bar}</div>`;
     li.onclick = () => selectTest(i);
     ul.appendChild(li);
-  });
+  }
 }
 
 async function selectTest(i) {
   state.testIndex = i;
   renderTests();
-  const t = state.doc.tests[i];
-  $('testName').textContent = t.name;
-  const sel = (x, d) => (x || d).split('/').pop();
-  $('testMeta').textContent = `${sel(t.selectionA, 'Selection A')}  vs  ${sel(t.selectionB, 'Selection B')} · tolerance ${mm(t.tolerance)} · last run ${date(t.lastRun) || 'unknown'}`;
-  state.results = await api.getJson(`/api/tests/${i}/results`);
+  if (i === ALL) {
+    $('testName').textContent = 'All tests';
+    $('testMeta').textContent = `${state.doc.tests.length} tests in this file`;
+    state.results = await api.getJson('/api/results');
+  } else {
+    const t = state.doc.tests[i];
+    $('testName').textContent = t.name;
+    const sel = (x, d) => (x || d).split('/').pop();
+    $('testMeta').textContent = `${sel(t.selectionA, 'Selection A')}  vs  ${sel(t.selectionB, 'Selection B')} · tolerance ${mm(t.tolerance)} · last run ${date(t.lastRun) || 'unknown'}`;
+    state.results = await api.getJson(`/api/tests/${i}/results`);
+  }
   state.collapsed.clear();
   renderChips();
+  renderFilters();
   renderTable();
   const firstRow = state.visible.find((x) => x.kind === 'result');
   if (firstRow) selectResult(firstRow.r.id, false);
@@ -190,90 +257,244 @@ function renderChips() {
   }
 }
 
-// ---------- results table ----------
+// ---------- filters, grouping and columns ----------
 
-const SORTERS = {
-  status: (r) => STATUSES.indexOf(r.status),
-  name: (r) => r.name,
-  level: (r) => r.level,
-  distance: (r) => r.distance,
-  item1: (r) => itemShort(r.item1),
-  item2: (r) => itemShort(r.item2),
-  assignedTo: (r) => r.assignedTo,
+const NONE = '\u0001none';
+const filterValue = (v) => (v === NONE ? '' : v);
+
+function fillSelect(sel, label, values, current) {
+  const counts = new Map();
+  for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
+  const keys = [...counts.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : String(a).localeCompare(String(b), undefined, { numeric: true })));
+  sel.innerHTML = `<option value="">${label}: all</option>` + keys.map((k) =>
+    `<option value="${esc(k === '' ? NONE : k)}">${esc(k === '' ? '(none)' : k)} (${counts.get(k)})</option>`).join('');
+  sel.value = current && [...sel.options].some((o) => o.value === current) ? current : '';
+  sel.classList.toggle('active', !!sel.value);
+}
+
+function renderFilters() {
+  const rs = state.results;
+  fillSelect($('fAssigned'), 'Assigned to', rs.map((r) => r.assignedTo || ''), state.filters.assigned);
+  fillSelect($('fFile'), 'Model file', rs.flatMap((r) => [...new Set([r.item1.model, r.item2.model])]), state.filters.file);
+  fillSelect($('fLevel'), 'Level', rs.map((r) => r.level || ''), state.filters.level);
+  for (const [k, id] of [['assigned', 'fAssigned'], ['file', 'fFile'], ['level', 'fLevel']]) state.filters[k] = $(id).value;
+  $('groupBy').value = state.groupBy;
+}
+
+const COLUMNS = [
+  { key: 'status', label: 'Status', width: 84, sort: (r) => STATUSES.indexOf(r.status) },
+  { key: 'name', label: 'Clash', width: 92, sort: (r) => r.name },
+  { key: 'test', label: 'Test', width: 150, sort: (r) => r.test },
+  { key: 'group', label: 'Group', width: 120, sort: (r) => r.group || '' },
+  { key: 'level', label: 'Level', width: 100, sort: (r) => r.level },
+  { key: 'distance', label: 'Distance', width: 72, num: true, sort: (r) => r.distance },
+  { key: 'item1', label: 'Item 1', sort: (r) => itemShort(r.item1) },
+  { key: 'file1', label: 'Item 1 file', width: 170, sort: (r) => r.item1.model },
+  { key: 'id1', label: 'Item 1 ID', width: 84, num: true, sort: (r) => idNum(r.item1.elementId) },
+  { key: 'item2', label: 'Item 2', sort: (r) => itemShort(r.item2) },
+  { key: 'file2', label: 'Item 2 file', width: 170, sort: (r) => r.item2.model },
+  { key: 'id2', label: 'Item 2 ID', width: 84, num: true, sort: (r) => idNum(r.item2.elementId) },
+  { key: 'assignedTo', label: 'Assigned', width: 90, sort: (r) => r.assignedTo },
+  { key: 'found', label: 'Found', width: 120, sort: (r) => r.found || '' },
+  { key: 'approvedBy', label: 'Approved by', width: 100, sort: (r) => r.approvedBy },
+];
+
+const GROUPS = {
+  group: { label: (r) => r.group || null },
+  file1: { label: (r) => r.item1.model || '(no file)', sort: (r) => idNum(r.item1.elementId) },
+  file2: { label: (r) => r.item2.model || '(no file)', sort: (r) => idNum(r.item2.elementId) },
+  assigned: { label: (r) => r.assignedTo || '(not assigned)' },
+  level: { label: (r) => r.level || '(no level)' },
+  status: { label: (r) => r.status, order: (a, b) => STATUSES.indexOf(a) - STATUSES.indexOf(b) },
+  test: { label: (r) => r.test },
+  none: { label: () => null },
 };
+
+function shownColumns() {
+  const cols = COLUMNS.filter((c) => state.columns.has(c.key));
+  if (state.testIndex === ALL && !state.columns.has('test')) cols.splice(Math.min(2, cols.length), 0, COLUMNS.find((c) => c.key === 'test'));
+  return cols;
+}
 
 function naturalCompare(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
+  if (typeof a === 'number') return -1;
+  if (typeof b === 'number') return 1;
   return String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' });
 }
 
 function matches(r, q) {
   if (!q) return true;
-  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status,
+  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.test,
     ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid])]
     .join(' ').toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
 
-function renderTable() {
+function filteredRows() {
   const q = state.search.trim().toLowerCase();
-  let rows = state.results.filter((r) => state.statusOn.has(r.status) && matches(r, q));
+  const f = state.filters;
+  return state.results.filter((r) => state.statusOn.has(r.status)
+    && (!f.assigned || (r.assignedTo || '') === filterValue(f.assigned))
+    && (!f.file || r.item1.model === filterValue(f.file) || r.item2.model === filterValue(f.file))
+    && (!f.level || (r.level || '') === filterValue(f.level))
+    && matches(r, q));
+}
+
+function filtersActive() {
+  return !!(state.filters.assigned || state.filters.file || state.filters.level || state.search.trim() || state.statusOn.size < STATUSES.length);
+}
+
+function renderTable() {
+  let rows = filteredRows();
+  const grouping = GROUPS[state.groupBy] || GROUPS.group;
   if (state.sort.key) {
-    const f = SORTERS[state.sort.key];
-    rows = rows.slice().sort((a, b) => naturalCompare(f(a), f(b)) * (state.sort.desc ? -1 : 1));
+    const c = COLUMNS.find((x) => x.key === state.sort.key);
+    rows = rows.slice().sort((a, b) => naturalCompare(c.sort(a), c.sort(b)) * (state.sort.desc ? -1 : 1));
+  } else if (grouping.sort) {
+    // grouped by model file: list that file's elements in Element ID order
+    rows = rows.slice().sort((a, b) => naturalCompare(grouping.sort(a), grouping.sort(b)));
   }
-  // keep Navisworks groups together, in the order their first clash appears
   const groups = new Map();
-  const order = [];
   for (const r of rows) {
-    const key = r.group ? `g:${r.group}` : `r:${r.id}`;
-    if (!groups.has(key)) { groups.set(key, []); order.push(key); }
-    groups.get(key).push(r);
+    const name = grouping.label(r);
+    const key = name == null ? `r:${r.id}` : `g:${name}`;
+    if (!groups.has(key)) groups.set(key, { name, list: [] });
+    groups.get(key).list.push(r);
+  }
+  const order = [...groups.keys()];
+  if (state.groupBy !== 'group' && state.groupBy !== 'none') {
+    order.sort((a, b) => (grouping.order ? grouping.order(groups.get(a).name, groups.get(b).name) : naturalCompare(groups.get(a).name, groups.get(b).name)));
   }
   const visible = [];
+  const all = [];
   for (const key of order) {
-    const list = groups.get(key);
-    if (key.startsWith('g:')) {
-      visible.push({ kind: 'group', name: key.slice(2), count: list.length });
-      if (state.collapsed.has(key.slice(2))) continue;
+    const g = groups.get(key);
+    if (g.name != null) {
+      const open = g.list.filter((r) => r.status === 'New' || r.status === 'Active').length;
+      visible.push({ kind: 'group', name: g.name, count: g.list.length, open });
     }
-    for (const r of list) visible.push({ kind: 'result', r, grouped: key.startsWith('g:') });
+    for (const r of g.list) {
+      all.push(r.id);
+      if (g.name == null || !state.collapsed.has(g.name)) visible.push({ kind: 'result', r });
+    }
   }
   state.visible = visible;
+  state.shownAll = all;
 
-  const html = visible.map((v) => {
+  const cols = shownColumns();
+  $('resultsHead').innerHTML = `<tr>${cols.map((c) => `<th data-sort="${c.key}" class="${c.num ? 'num' : ''}${state.sort.key === c.key ? ` sorted${state.sort.desc ? ' desc' : ''}` : ''}"${c.width ? ` style="width:${c.width}px"` : ''} title="Sort by ${esc(c.label)}">${esc(c.label)}</th>`).join('')}</tr>`;
+  const itemCell = (it) => `<td class="item-cell" title="${esc(`${it.label}\n${it.category}\n${it.model}`)}"><div>${esc(itemShort(it))}${it.elementId ? ` <span class="eid">${esc(it.elementId)}</span>` : ''}</div><small>${esc(it.model)}</small></td>`;
+  const CELLS = {
+    status: (r) => `<td><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span></td>`,
+    name: (r) => `<td title="${esc(r.name)}">${esc(r.name)}${r.comments ? ' <span title="Has comments">💬</span>' : ''}</td>`,
+    test: (r) => `<td title="${esc(r.test)}">${esc(r.test)}</td>`,
+    group: (r) => `<td title="${esc(r.group)}">${esc(r.group)}</td>`,
+    level: (r) => `<td title="${esc(r.level)}">${esc(r.level)}</td>`,
+    distance: (r) => `<td class="num">${mm(r.distance)}</td>`,
+    item1: (r) => itemCell(r.item1),
+    item2: (r) => itemCell(r.item2),
+    file1: (r) => `<td title="${esc(r.item1.model)}">${esc(r.item1.model)}</td>`,
+    file2: (r) => `<td title="${esc(r.item2.model)}">${esc(r.item2.model)}</td>`,
+    id1: (r) => `<td class="num">${esc(r.item1.elementId)}</td>`,
+    id2: (r) => `<td class="num">${esc(r.item2.elementId)}</td>`,
+    assignedTo: (r) => `<td title="${esc(r.assignedTo)}">${esc(r.assignedTo)}</td>`,
+    found: (r) => `<td>${date(r.found)}</td>`,
+    approvedBy: (r) => `<td title="${esc(r.approvedBy)}">${esc(r.approvedBy)}</td>`,
+  };
+  $('resultsBody').innerHTML = visible.map((v) => {
     if (v.kind === 'group') {
       const closed = state.collapsed.has(v.name);
-      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="7"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)} <span class="muted">(${v.count})</span></td></tr>`;
+      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="${cols.length}"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
     }
     const r = v.r;
-    const cell = (it) => `<td class="item-cell" title="${esc(`${it.label}\n${it.category}\n${it.model}`)}">${esc(itemShort(it))} <small>${esc(it.category)}</small></td>`;
-    return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}" data-id="${r.id}">
-      <td><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span></td>
-      <td title="${esc(r.name)}">${esc(r.name)}${r.comments ? ' <span title="Has comments">💬</span>' : ''}</td>
-      <td title="${esc(r.level)}">${esc(r.level)}</td>
-      <td class="num">${mm(r.distance)}</td>
-      ${cell(r.item1)}${cell(r.item2)}
-      <td title="${esc(r.assignedTo)}">${esc(r.assignedTo)}</td></tr>`;
+    return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}" data-id="${r.id}">${cols.map((c) => CELLS[c.key](r)).join('')}</tr>`;
   }).join('');
-  $('resultsBody').innerHTML = html;
   $('noResults').hidden = rows.length > 0;
   const hidden = state.results.length - rows.length;
   $('resultsFoot').textContent = `${rows.length} of ${state.results.length} clashes shown${hidden ? ` (${hidden} hidden by filters)` : ''}`;
-  for (const th of document.querySelectorAll('#resultsTable th')) {
-    th.classList.toggle('sorted', th.dataset.sort === state.sort.key);
-    th.classList.toggle('desc', th.dataset.sort === state.sort.key && state.sort.desc);
-  }
+  $('btnClearFilters').hidden = !filtersActive();
+}
+
+function renderColumnMenu() {
+  // the clash name is always shown, and so is the test when all tests are listed together
+  const fixed = (k) => k === 'name' || (k === 'test' && state.testIndex === ALL);
+  $('columnList').innerHTML = COLUMNS.map((c) => `<label class="menu-check"${fixed(c.key) && c.key === 'test' ? ' title="Always shown for All tests"' : ''}><input type="checkbox" data-col="${c.key}"${state.columns.has(c.key) || fixed(c.key) ? ' checked' : ''}${fixed(c.key) ? ' disabled' : ''}> ${esc(c.label)}</label>`).join('');
+}
+
+function clearFilters() {
+  state.filters = { assigned: '', file: '', level: '' };
+  state.search = '';
+  $('resultFilter').value = '';
+  state.statusOn = new Set(STATUSES);
+  renderChips();
+  renderFilters();
+  renderTable();
 }
 
 function clearSelection() {
   state.selectedId = null;
+  state.current = null;
   $('tabBody').innerHTML = '<p class="muted pad">Select a clash.</p>';
+  navLoader?.stop();
   viewer?.clear();
   viewer?.render();
 }
 
-// ---------- one clash ----------
+// ---------- the 3D view of one clash ----------
+
+function initViewer() {
+  viewer = new Viewer3D($('canvas3d'));
+  navLoader = new ViewLoader(viewer, 'clash', () => {
+    const d = state.current;
+    if (!d) return {};
+    const box = sectionBox(d);
+    return { clash: d.summary.id, boxMin: box?.min, boxMax: box?.max };
+  });
+  navLoader.onScene = (scene, full) => {
+    $('viewerStatus').textContent = sceneStatus(scene.info);
+    if (full && !state.pivotSet && !state.current?.viewpoint && scene.info.focus > 0) { viewer.setPivotDistance(scene.info.focus); state.pivotSet = true; }
+  };
+  navLoader.onBusy = (b) => { $('viewerBusy').hidden = !b; };
+  navLoader.onError = (e) => { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; };
+  applyViewOptions();
+  views = new ViewsScreen({ toast });
+  updateModeButtons();
+}
+
+function sectionBox(d) {
+  const m = Number($('sectionBox').value);
+  if (!(m > 0)) return null;
+  const min = [0, 1, 2].map((k) => Math.min(d.boxMin[k], d.point[k]) - m);
+  const max = [0, 1, 2].map((k) => Math.max(d.boxMax[k], d.point[k]) + m);
+  return { min, max };
+}
+
+function applyViewOptions() {
+  const navis = state.viewMode === 'navis';
+  viewer.setOptions({ ghost: $('ghostContext').checked, highlight: $('highlightItems').checked, colours: navis });
+  $('legend').hidden = !$('highlightItems').checked;
+}
+
+function updateModeButtons() {
+  const navis = state.viewMode === 'navis';
+  $('btnClashView').setAttribute('aria-pressed', String(!navis));
+  $('btnSavedView').setAttribute('aria-pressed', String(navis));
+  $('aroundTool').hidden = navis;
+  $('boxTool').hidden = !navis;
+  $('viewerStatus').textContent = '';
+}
+
+function setViewMode(mode) {
+  if (state.viewMode !== mode) {
+    state.viewMode = mode;
+    store.set('viewMode', mode);
+    updateModeButtons();
+    applyViewOptions();
+  }
+  // pressing the button again also goes back to its starting camera
+  if (state.current) (mode === 'navis' ? showNavisworksView : showClashScene)();
+}
 
 async function selectResult(id, scroll = true) {
   state.selectedId = id;
@@ -283,38 +504,103 @@ async function selectResult(id, scroll = true) {
     if (on && scroll) tr.scrollIntoView({ block: 'nearest' });
   }
   const token = ++selectResult.token;
-  $('viewerBusy').hidden = false;
   $('viewerMsg').hidden = true;
   try {
     let detail = state.details.get(id);
-    const sceneP = state.doc.hasGeometry
-      ? api.getBuffer(`/api/results/${id}/scene?margin=${$('contextMargin').value}`)
-      : Promise.resolve(null);
     if (!detail) {
       detail = await api.getJson(`/api/results/${id}`);
       state.details.set(id, detail);
     }
     if (token !== selectResult.token) return;
+    state.current = detail;
     renderDetails(detail);
-    const buf = await sceneP;
-    if (token !== selectResult.token) return;
-    if (buf) {
-      const scene = parseScene(buf);
-      viewer.show(scene, detail);
-      $('btnSavedView').hidden = !viewer.hasSavedView;
-      const items = scene.batches.filter((b) => b.role !== 0).length;
-      if (!items) { $('viewerMsg').textContent = 'The geometry of these two items could not be found in the file.'; $('viewerMsg').hidden = false; }
-    } else {
-      $('viewerMsg').textContent = 'This file has no geometry to show.';
-      $('viewerMsg').hidden = false;
-    }
+    if (state.screen !== 'clashes') return;
+    if (state.viewMode === 'navis') await showNavisworksView();
+    else await showClashScene();
   } catch (e) {
     if (token === selectResult.token) { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; }
-  } finally {
-    if (token === selectResult.token) $('viewerBusy').hidden = true;
   }
 }
 selectResult.token = 0;
+
+function noGeometry() {
+  viewer.clear();
+  viewer.render();
+  $('viewerMsg').textContent = 'This file has no geometry to show.';
+  $('viewerMsg').hidden = false;
+}
+
+/** Clash view: the two items and the model around them, from the clash's own scene. */
+async function showClashScene() {
+  const d = state.current;
+  navLoader.stop();
+  $('viewerStatus').textContent = '';
+  $('viewerMsg').hidden = true;
+  if (!state.doc.hasGeometry) { noGeometry(); return; }
+  const token = ++showClashScene.token;
+  $('viewerBusy').hidden = false;
+  try {
+    const buf = await api.getBuffer(`/api/results/${d.summary.id}/scene?margin=${$('contextMargin').value}`);
+    if (token !== showClashScene.token || state.current !== d || state.viewMode !== 'clash') return;
+    const scene = parseScene(buf);
+    viewer.clear();
+    viewer.setScene(scene);
+    viewer.marker(d.point, markerSize());
+    viewer.setCamera(clashCameras(viewer, d).focus);
+    if (!scene.batches.some((b) => b.role !== 0)) { $('viewerMsg').textContent = 'The geometry of these two items could not be found in the file.'; $('viewerMsg').hidden = false; }
+  } catch (e) {
+    if (token === showClashScene.token) { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; }
+  } finally {
+    if (token === showClashScene.token) $('viewerBusy').hidden = true;
+  }
+}
+showClashScene.token = 0;
+
+function markerSize() {
+  const box = viewer.itemsBox();
+  const s = box.isEmpty() ? 1 : box.getSize(box.min.clone()).length();
+  return Math.min(0.08, Math.max(0.02, s * 0.01));
+}
+
+/** Navisworks view: the saved camera, the whole model in its own colours, and an optional section box. */
+async function showNavisworksView() {
+  const d = state.current;
+  ++showClashScene.token;
+  $('viewerMsg').hidden = true;
+  if (!state.doc.hasGeometry) { noGeometry(); return; }
+  navLoader.stop();
+  viewer.clear();
+  const cams = clashCameras(viewer, d);
+  const cam = cams.saved || { ...cams.focus, fov: Math.PI / 3 };
+  viewer.setCamera(cam);
+  const box = sectionBox(d);
+  viewer.setSections([], box);
+  const size = cam.orthographic ? cam.height * 0.006 : 0.05;
+  viewer.marker(d.point, Math.min(0.3, Math.max(0.03, size)));
+  state.pivotSet = !!box;
+  if (box) withoutReload(() => viewer.fitModelBox(box));
+  if (!cams.saved) toast('This clash has no saved Navisworks viewpoint; showing it from the side.');
+  await navLoader.start();
+}
+
+/** Move the camera without the move starting a reload (the caller loads afterwards). */
+function withoutReload(fn) {
+  const active = navLoader.active;
+  navLoader.active = false;
+  try { fn(); } finally { navLoader.active = active; }
+}
+
+function fitItems() {
+  if (!state.current) return;
+  const box = viewer.itemsBox();
+  if (box.isEmpty()) {
+    const p = viewer.local(state.current.point);
+    box.setFromCenterAndSize(p, p.clone().set(2, 2, 2));
+  }
+  viewer.fitBox(box);
+}
+
+// ---------- details of one clash ----------
 
 function idRow(label, value) {
   if (!value) return '';
@@ -329,7 +615,7 @@ function renderDetails(d) {
   const s = d.summary;
   let html = '';
   if (state.tab === 'clash') {
-    const brief = (it, cls, label) => `<div class="brief ${cls}"><b>${esc(itemText(it))}</b>
+    const brief = (it, cls) => `<div class="brief ${cls}"><b>${esc(itemText(it))}</b>
       <div>${esc(it.category)}${it.level ? ` · ${esc(it.level)}` : ''}</div>
       ${it.elementId ? `<div>Element ID ${esc(it.elementId)} <button class="copy" data-copy="${esc(it.elementId)}" data-what="Element ID">Copy</button></div>` : ''}
       <div title="${esc(it.model)}">${esc(it.model)}</div></div>`;
@@ -401,20 +687,18 @@ function move(delta) {
 // ---------- export ----------
 
 async function runExport(format) {
-  closeMenu();
-  const currentOnly = $('exportCurrentTest').checked && (format === 'html' || format === 'bcf');
+  closeMenus();
+  const shownOnly = $('exportShown').checked;
   const pictures = $('exportPictures').checked && (format === 'html' || format === 'bcf');
   const request = {};
   try {
-    if (currentOnly) {
-      request.ids = state.results.map((r) => r.id);
+    if (shownOnly) {
+      // the clashes in the list, in its order (also those in collapsed groups)
+      request.ids = state.shownAll.slice();
+      if (!request.ids.length) { toast('No clashes are shown. Change the filters, or untick "Only the clashes shown".', 5000); return; }
     }
     if (pictures) {
-      let ids = request.ids;
-      if (!ids) {
-        ids = [];
-        for (let i = 0; i < state.doc.tests.length; i++) ids.push(...(await api.getJson(`/api/tests/${i}/results`)).map((r) => r.id));
-      }
+      const ids = request.ids || (await api.getJson('/api/results')).map((r) => r.id);
       request.snapshots = await renderPictures(ids);
       if (!request.snapshots) return;
     }
@@ -427,9 +711,13 @@ async function runExport(format) {
 }
 
 async function renderPictures(ids) {
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:640px;height:400px';
   const canvas = document.createElement('canvas');
-  const off = new ClashView(canvas, { interactive: false });
-  off.setGhost($('ghostContext').checked);
+  holder.appendChild(canvas);
+  document.body.appendChild(holder);
+  const off = new Viewer3D(canvas, { interactive: false });
+  off.setOptions({ ghost: $('ghostContext').checked });
   const shots = {};
   let cancelled = false;
   const onKey = (e) => { if (e.key === 'Escape') cancelled = true; };
@@ -441,20 +729,41 @@ async function renderPictures(ids) {
       const id = ids[i];
       const detail = state.details.get(id) || await api.getJson(`/api/results/${id}`);
       const buf = await api.getBuffer(`/api/results/${id}/scene?margin=${$('contextMargin').value}`);
-      off.show(parseScene(buf), detail);
+      off.clear();
+      off.resize(640, 400);
+      off.setScene(parseScene(buf));
+      off.marker(detail.point, 0.05);
+      off.setCamera(clashCameras(off, detail).focus);
       shots[id] = off.snapshot(640, 400);
     }
   } finally {
     window.removeEventListener('keydown', onKey);
-    off.clear();
-    off.renderer.dispose();
+    off.dispose();
+    holder.remove();
   }
   return shots;
 }
 
-function closeMenu() {
-  $('exportMenu').querySelector('.menu-list').hidden = true;
-  $('btnExport').setAttribute('aria-expanded', 'false');
+function closeMenus() {
+  for (const m of document.querySelectorAll('.menu')) {
+    m.querySelector('.menu-list').hidden = true;
+    m.querySelector('button[aria-haspopup]')?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function bindMenu(menuId, onOpen) {
+  const menu = $(menuId);
+  const list = menu.querySelector('.menu-list');
+  const btn = menu.querySelector('button[aria-haspopup]');
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    const open = list.hidden;
+    closeMenus();
+    if (open) onOpen?.();
+    list.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  };
+  list.addEventListener('click', (e) => e.stopPropagation());
 }
 
 // ---------- wiring ----------
@@ -462,8 +771,20 @@ function closeMenu() {
 function bind() {
   for (const id of ['btnOpen', 'btnOpen2', 'btnOpen3']) $(id).onclick = () => api.chooseFile().then(pollStatus, (e) => toast(e.message, 6000));
   $('btnHelp').onclick = () => $('helpDialog').showModal();
+  for (const b of document.querySelectorAll('#modes button')) b.onclick = () => setScreen(b.dataset.mode);
   $('testFilter').oninput = renderTests;
   $('resultFilter').oninput = (e) => { state.search = e.target.value; renderTable(); };
+  for (const [k, id] of [['assigned', 'fAssigned'], ['file', 'fFile'], ['level', 'fLevel']]) {
+    $(id).onchange = (e) => { state.filters[k] = e.target.value; e.target.classList.toggle('active', !!e.target.value); renderTable(); };
+  }
+  $('groupBy').onchange = (e) => {
+    state.groupBy = e.target.value;
+    store.set('groupBy', state.groupBy);
+    state.collapsed.clear();
+    state.sort = { key: null, desc: false };
+    renderTable();
+  };
+  $('btnClearFilters').onclick = clearFilters;
   $('resultsBody').onclick = (e) => {
     const g = e.target.closest('tr.group');
     if (g) {
@@ -475,15 +796,23 @@ function bind() {
     const tr = e.target.closest('tr.row');
     if (tr) selectResult(Number(tr.dataset.id), false);
   };
-  for (const th of document.querySelectorAll('#resultsTable th')) {
-    th.onclick = () => {
-      const k = th.dataset.sort;
-      if (state.sort.key === k) {
-        if (state.sort.desc) state.sort = { key: null, desc: false }; else state.sort.desc = true;
-      } else state.sort = { key: k, desc: false };
-      renderTable();
-    };
-  }
+  $('resultsHead').onclick = (e) => {
+    const th = e.target.closest('th');
+    if (!th) return;
+    const k = th.dataset.sort;
+    if (state.sort.key === k) {
+      if (state.sort.desc) state.sort = { key: null, desc: false }; else state.sort.desc = true;
+    } else state.sort = { key: k, desc: false };
+    renderTable();
+  };
+  bindMenu('columnMenu', renderColumnMenu);
+  $('columnList').onchange = (e) => {
+    const k = e.target.dataset.col;
+    if (!k) return;
+    if (e.target.checked) state.columns.add(k); else state.columns.delete(k);
+    store.set('columns', [...state.columns]);
+    renderTable();
+  };
   for (const b of document.querySelectorAll('.tabs button')) {
     b.onclick = () => {
       state.tab = b.dataset.tab;
@@ -495,36 +824,48 @@ function bind() {
     const b = e.target.closest('button.copy');
     if (b) copy(b.dataset.copy, b.dataset.what);
   };
-  $('btnClashView').onclick = () => viewer?.clashView();
-  $('btnSavedView').onclick = () => viewer?.savedView();
-  $('btnFit').onclick = () => viewer?.fitItems();
-  $('ghostContext').onchange = (e) => viewer?.setGhost(e.target.checked);
-  $('contextMargin').onchange = () => { if (state.selectedId != null) selectResult(state.selectedId, false); };
-
-  const menu = $('exportMenu').querySelector('.menu-list');
-  $('btnExport').onclick = (e) => {
-    e.stopPropagation();
-    menu.hidden = !menu.hidden;
-    $('btnExport').setAttribute('aria-expanded', String(!menu.hidden));
+  $('btnClashView').onclick = () => setViewMode('clash');
+  $('btnSavedView').onclick = () => setViewMode('navis');
+  $('btnFit').onclick = fitItems;
+  $('ghostContext').onchange = applyViewOptions;
+  $('highlightItems').onchange = applyViewOptions;
+  $('contextMargin').onchange = () => { if (state.current && state.viewMode === 'clash') showClashScene(); };
+  $('sectionBox').value = store.get('sectionBox', '0');
+  $('sectionBox').onchange = () => {
+    store.set('sectionBox', $('sectionBox').value);
+    if (!state.current || state.viewMode !== 'navis') return;
+    const box = sectionBox(state.current);
+    viewer.setSections([], box);
+    // zoom to the box; moving the camera loads what is in it
+    if (box) { state.pivotSet = true; viewer.fitModelBox(box); } else navLoader.load({ quick: false });
   };
-  menu.onclick = (e) => {
-    e.stopPropagation();
+
+  bindMenu('exportMenu', () => {
+    const n = state.shownAll.length;
+    $('exportShownLabel').textContent = `Only the ${n} clash${n === 1 ? '' : 'es'} shown in the list`;
+  });
+  $('exportMenu').querySelector('.menu-list').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-export]');
     if (b) runExport(b.dataset.export);
-  };
-  document.addEventListener('click', closeMenu);
+  });
+  document.addEventListener('click', closeMenus);
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest('input[type=search], input[type=text], select, textarea');
-    if (e.key === 'Escape') closeMenu();
+    if (e.key === 'Escape') closeMenus();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('btnOpen').click(); return; }
     if (e.key === 'F1') { e.preventDefault(); $('helpDialog').showModal(); return; }
-    if (typing || $('workspace').hidden) return;
-    if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
-    else if (e.key.toLowerCase() === 'c' && !e.ctrlKey) viewer?.clashView();
-    else if (e.key.toLowerCase() === 'v' && !e.ctrlKey) viewer?.savedView();
-    else if (e.key.toLowerCase() === 'f' && !e.ctrlKey) viewer?.fitItems();
+    if (typing || !state.doc || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (state.screen === 'views') { views.key(e); return; }
+    const k = e.key.toLowerCase();
+    if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } else if (k === 'c') setViewMode('clash');
+    else if (k === 'v') setViewMode('navis');
+    else if (k === 'f') fitItems();
+    else if (k === 'b' && state.viewMode === 'navis') {
+      const sel = $('sectionBox');
+      sel.value = sel.value === '0' ? '3' : '0';
+      sel.dispatchEvent(new Event('change'));
+    }
   });
 
   // drag and drop an NWD file
@@ -560,6 +901,8 @@ function bind() {
     else if (msg?.type === 'saved') toast(`Saved ${msg.path}`, 5000);
     else if (msg?.type === 'error') toast(msg.message, 6000);
   });
+
+  new UpdateDialog({ toast }).checkQuietly();
 }
 
 bind();

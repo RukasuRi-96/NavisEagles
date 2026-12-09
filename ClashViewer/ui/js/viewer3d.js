@@ -1,9 +1,9 @@
-// 3D view of one clash: the two items in red and green, nearby objects around them,
-// and the camera saved with the clash in Navisworks.
+// The 3D view: perspective or orthographic cameras like Navisworks, section planes and boxes,
+// clash items in red and green, and the rest of the model in grey or in its own colours.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 
-const ITEM_COLORS = { 1: 0xe53935, 2: 0x43a047 };
+export const ITEM_COLORS = { 1: 0xe53935, 2: 0x43a047 };
 const GHOST_COLOR = 0x9aa6b2;
 const SOLID_COLOR = 0xc9d0d8;
 
@@ -11,11 +11,15 @@ const SOLID_COLOR = 0xc9d0d8;
 export function parseScene(buf) {
   const dv = new DataView(buf);
   const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-  if (magic !== 'NWS1') throw new Error('Unexpected scene data');
+  if (magic !== 'NWS1' && magic !== 'NWS2') throw new Error('Unexpected scene data');
+  const v2 = magic === 'NWS2';
   const n = dv.getUint32(4, true);
   const origin = [dv.getFloat64(8, true), dv.getFloat64(16, true), dv.getFloat64(24, true)];
+  const info = v2
+    ? { focus: dv.getFloat64(32, true), shown: dv.getInt32(40, true), inView: dv.getInt32(44, true), triangles: dv.getInt32(48, true) }
+    : { focus: -1, shown: 0, inView: 0, triangles: 0 };
   const batches = [];
-  let p = 32;
+  let p = v2 ? 56 : 32;
   for (let i = 0; i < n; i++) {
     const role = dv.getUint8(p);
     const color = dv.getInt32(p + 4, true);
@@ -27,48 +31,107 @@ export function parseScene(buf) {
     const indices = new Uint32Array(buf, p, ic); p += ic * 4;
     batches.push({ role, color, opacity, positions, indices });
   }
-  return { origin, batches };
+  return { origin, batches, info };
 }
 
-export class ClashView {
+const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const Z = new THREE.Vector3(0, 0, 1);
+// Navisworks draws an orthographic view without cutting at the camera: things behind the saved
+// camera position show too. The camera is placed this far back along its direction instead.
+const ORTHO_BACK = 3000;
+
+export class Viewer3D {
   constructor(canvas, { interactive = true } = {}) {
     this.canvas = canvas;
+    this.interactive = interactive;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: !interactive });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setClearColor(0xeef1f5, 0);
+    this.renderer.localClippingEnabled = true;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(50, 1, 0.02, 5000);
-    this.camera.up.set(0, 0, 1);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa4ae, 2.2));
-    this.light = new THREE.DirectionalLight(0xffffff, 1.4);
-    this.camera.add(this.light);
-    this.light.position.set(0.4, 0.8, 1);
-    this.scene.add(this.camera);
+    this.persp = new THREE.PerspectiveCamera(50, 1, 0.02, 50000);
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 50000);
+    for (const c of [this.persp, this.ortho]) {
+      c.up.copy(Z);
+      const light = new THREE.DirectionalLight(0xffffff, 1.3);
+      light.position.set(0.4, 0.8, 1);
+      c.add(light);
+      this.scene.add(c);
+    }
+    this.camera = this.persp;
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa4ae, 2.1));
     this.model = new THREE.Group();
     this.scene.add(this.model);
-    this.ghost = true;
-    this.saved = null;
+    this.overlay = new THREE.Group();   // section box outline and clash marker: never cut away
+    this.scene.add(this.overlay);
+    this.origin = [0, 0, 0];
+    this.hasOrigin = false;
+    this.clip = [];
+    this.opts = { highlight: true, ghost: false, colours: false };
+    this.items = [];
+    this.context = [];
+    this.halfHeight = 5;    // orthographic view: half the height at zoom 1
+    this.listeners = { idle: [], moved: [], resize: [] };
     if (interactive) {
       this.controls = new OrbitControls(this.camera, canvas);
       this.controls.screenSpacePanning = true;
       this.controls.zoomToCursor = true;
-      this.controls.addEventListener('change', () => this.render());
+      this.controls.addEventListener('change', () => { this.render(); if (!this.applying) this.emit('moved'); });
+      this.controls.addEventListener('end', () => this.idleSoon());
+      canvas.addEventListener('wheel', () => this.idleSoon(), { passive: true });
       new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
       this.resize();
     }
   }
 
+  on(event, cb) { this.listeners[event].push(cb); }
+  emit(event) { for (const cb of this.listeners[event]) cb(); }
+  idleSoon() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.emit('idle'), 350);
+  }
+
+  get width() { return this.canvas.clientWidth || this.canvas.width || 1; }
+  get height() { return this.canvas.clientHeight || this.canvas.height || 1; }
+  get aspect() { return this.size ? this.size.w / this.size.h : this.width / this.height; }
+
   resize(w, h) {
     const el = this.canvas.parentElement;
     w = w || el.clientWidth; h = h || el.clientHeight;
     if (!w || !h) return;
+    this.size = { w, h };
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.updateProjection(w / h);
     this.render();
+    this.emit('resize');
   }
 
+  updateProjection(aspect = this.aspect) {
+    this.persp.aspect = aspect;
+    this.persp.updateProjectionMatrix();
+    const o = this.ortho;
+    o.top = this.halfHeight; o.bottom = -this.halfHeight;
+    o.left = -this.halfHeight * aspect; o.right = this.halfHeight * aspect;
+    o.updateProjectionMatrix();
+  }
+
+  // ---------- model ----------
+
   clear() {
+    this.clearModel();
+    for (const o of [...this.overlay.children]) {
+      this.overlay.remove(o);
+      o.geometry?.dispose();
+      o.material?.dispose();
+    }
+    this.clip.length = 0;
+    this.box = null;
+    this.boxLines = null;
+    this.hasOrigin = false;
+    this.info = null;
+  }
+
+  clearModel() {
     for (const o of [...this.model.children]) {
       this.model.remove(o);
       o.geometry?.dispose();
@@ -78,158 +141,286 @@ export class ClashView {
     this.context = [];
   }
 
-  /** Show a scene. detail: the clash details from the API (for the saved camera). */
-  show(scene, detail) {
-    this.clear();
-    this.origin = scene.origin;
+  /**
+   * Replace the model with a scene from the API. Positions in the scene are relative to its origin;
+   * the view keeps one origin (the first scene's) so the camera and section planes stay put.
+   */
+  setScene(scene) {
+    if (!this.hasOrigin) { this.origin = scene.origin.slice(); this.hasOrigin = true; }
+    const shift = new THREE.Vector3(scene.origin[0] - this.origin[0], scene.origin[1] - this.origin[1], scene.origin[2] - this.origin[2]);
+    this.clearModel();
     for (const b of scene.batches) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
       g.setIndex(new THREE.BufferAttribute(b.indices, 1));
+      if (shift.lengthSq() > 0) g.translate(shift.x, shift.y, shift.z);
       g.computeBoundingBox();
       g.computeBoundingSphere();
-      if (b.role === 0) {
-        const m = new THREE.Mesh(g, this.contextMaterial());
-        m.userData = { role: 0, color: b.color, opacity: b.opacity };
-        m.renderOrder = 2;
-        this.model.add(m);
-        this.context.push(m);
-      } else {
-        const mat = new THREE.MeshPhongMaterial({
-          color: ITEM_COLORS[b.role], flatShading: true, side: THREE.DoubleSide, shininess: 20,
-          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-        });
-        const m = new THREE.Mesh(g, mat);
-        m.userData = { role: b.role };
-        m.renderOrder = 1;
-        this.model.add(m);
-        this.items.push(m);
-        if (b.indices.length < 600000) {
-          const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30),
-            new THREE.LineBasicMaterial({ color: b.role === 1 ? 0x7f1d1b : 0x1d4f20 }));
-          edges.renderOrder = 1;
-          this.model.add(edges);
-        }
-      }
+      const m = new THREE.Mesh(g);
+      m.userData = { role: b.role, color: b.color, opacity: b.opacity };
+      m.material = this.material(m.userData);
+      m.renderOrder = b.role ? 1 : 2;
+      this.model.add(m);
+      (b.role ? this.items : this.context).push(m);
     }
-    // clash point marker
-    const r = this.markerSize();
-    const marker = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xffd600, depthTest: false, transparent: true, opacity: 0.9 }));
-    marker.renderOrder = 10;
-    this.model.add(marker);
-    this.setSavedView(detail);
-    this.clashView();
+    this.info = scene.info;
+    this.render();
   }
 
-  contextMaterial() {
-    // the surrounding model is drawn in neutral grey so it never looks like one of the two items
-    const ghost = this.ghost;
-    return new THREE.MeshPhongMaterial({
-      color: ghost ? GHOST_COLOR : SOLID_COLOR,
-      flatShading: true,
-      side: THREE.DoubleSide,
-      transparent: ghost,
-      opacity: ghost ? 0.13 : 1,
-      depthWrite: !ghost,
-      shininess: 10,
-    });
+  material({ role, color, opacity }) {
+    const o = this.opts;
+    const common = { flatShading: true, side: THREE.DoubleSide, clippingPlanes: this.clip, shininess: 12 };
+    if (role && o.highlight) {
+      return new THREE.MeshPhongMaterial({ ...common, color: ITEM_COLORS[role], shininess: 20, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    }
+    if (role) return new THREE.MeshPhongMaterial({ ...common, color, transparent: opacity < 0.99, opacity, depthWrite: opacity >= 0.99 });
+    const ghost = o.ghost;
+    const base = o.colours ? color : (ghost ? GHOST_COLOR : SOLID_COLOR);
+    const alpha = ghost ? (o.colours ? 0.22 : 0.13) * opacity : (o.colours ? opacity : 1);
+    return new THREE.MeshPhongMaterial({ ...common, color: base, transparent: alpha < 0.99, opacity: alpha, depthWrite: alpha >= 0.99 });
   }
 
-  setGhost(on) {
-    this.ghost = on;
-    for (const m of this.context || []) {
+  /** highlight: clash items in red and green; ghost: see through the rest; colours: the rest in its own colours. */
+  setOptions(opts) {
+    Object.assign(this.opts, opts);
+    for (const m of [...this.items, ...this.context]) {
       m.material.dispose();
-      m.material = this.contextMaterial();
+      m.material = this.material(m.userData);
     }
     this.render();
+  }
+
+  // ---------- section planes and box ----------
+
+  /** Section planes in model coordinates: [px, py, pz, nx, ny, nz], keeping the side the normal points to; box: { min, max }. */
+  setSections(planes, box) {
+    this.clip.length = 0;
+    for (const p of planes || []) {
+      const n = new THREE.Vector3(p[3], p[4], p[5]).normalize();
+      this.clip.push(new THREE.Plane(n, -n.dot(this.local(p))));
+    }
+    if (this.boxLines) {
+      this.overlay.remove(this.boxLines);
+      this.boxLines.geometry.dispose();
+      this.boxLines.material.dispose();
+      this.boxLines = null;
+    }
+    this.box = box || null;
+    if (box) {
+      const lo = this.local(box.min), hi = this.local(box.max);
+      for (const [x, y, z, c] of [[1, 0, 0, -lo.x], [-1, 0, 0, hi.x], [0, 1, 0, -lo.y], [0, -1, 0, hi.y], [0, 0, 1, -lo.z], [0, 0, -1, hi.z]]) {
+        this.clip.push(new THREE.Plane(new THREE.Vector3(x, y, z), c));
+      }
+      const g = new THREE.EdgesGeometry(new THREE.BoxGeometry(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z));
+      g.translate((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
+      this.boxLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x1565c0, transparent: true, opacity: 0.75 }));
+      this.overlay.add(this.boxLines);
+    }
+    for (const m of [...this.items, ...this.context]) { m.material.clippingPlanes = this.clip; m.material.needsUpdate = true; }
+    this.render();
+  }
+
+  local(a) { return new THREE.Vector3(a[0] - this.origin[0], a[1] - this.origin[1], a[2] - this.origin[2]); }
+  world(v) { return [v.x + this.origin[0], v.y + this.origin[1], v.z + this.origin[2]]; }
+
+  marker(point, radius) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xffd600, depthTest: false, transparent: true, opacity: 0.9 }));
+    m.position.copy(this.local(point));
+    m.renderOrder = 10;
+    this.overlay.add(m);
+  }
+
+  // ---------- cameras ----------
+
+  /**
+   * Point the camera. cam: { orthographic, position, direction, up (model coordinates), fov (radians),
+   * height (metres), aspect (of the saved window), target or distance (what to orbit around),
+   * fit (widen the view so the whole saved frame shows in a narrower window; default true) }.
+   */
+  setCamera(cam) {
+    if (!this.hasOrigin) { this.origin = cam.position.slice(); this.hasOrigin = true; }
+    const pos = this.local(cam.position);
+    const dir = v3(cam.direction).normalize();
+    // The view orbits about the vertical. Looking straight down (plan views) the screen's "up" is
+    // lost, so lean the camera a hair towards the saved up direction to keep the view's rotation.
+    const vertical = dir.dot(Z);
+    if (Math.abs(vertical) > 0.9999 && cam.up) dir.addScaledVector(v3(cam.up).normalize(), -1e-3 * Math.sign(vertical)).normalize();
+    const saved = cam.aspect > 0 ? cam.aspect : this.aspect;
+    const widen = cam.fit === false ? 1 : Math.max(1, saved / this.aspect);
+    const next = cam.orthographic ? this.ortho : this.persp;
+    if (cam.orthographic) {
+      this.halfHeight = Math.max(0.05, cam.height / 2) * widen;
+      this.ortho.zoom = 1;
+    } else {
+      const t = Math.tan(Math.min(3, Math.max(0.02, cam.fov)) / 2) * widen;
+      this.persp.fov = THREE.MathUtils.radToDeg(2 * Math.atan(t));
+      this.persp.zoom = 1;
+    }
+    this.switchCamera(next);
+    this.updateProjection();
+    let target;
+    if (cam.target) {
+      // orbit around the target, but keep looking exactly the saved way
+      const t = this.local(cam.target);
+      const along = t.clone().sub(pos).dot(dir);
+      target = pos.clone().addScaledVector(dir, cam.orthographic ? along : Math.max(0.5, along));
+    } else {
+      target = pos.clone().addScaledVector(dir, cam.distance > 0 ? cam.distance : (cam.orthographic ? 0 : 10));
+    }
+    next.position.copy(cam.orthographic ? target.clone().addScaledVector(dir, -ORTHO_BACK) : pos);
+    this.applying = true;
+    if (this.controls) {
+      this.controls.target.copy(target);
+      this.controls.update();
+    } else {
+      next.lookAt(target);
+    }
+    this.applying = false;
+    this.render();
+  }
+
+  switchCamera(c) {
+    if (this.camera === c) return;
+    this.camera = c;
+    if (this.controls) this.controls.object = c;
+  }
+
+  /** Orbit around the point this far ahead of the camera, without changing the view. */
+  setPivotDistance(distance) {
+    if (!this.controls || !(distance > 0)) return;
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    this.applying = true;
+    const target = this.camera.position.clone().addScaledVector(dir, distance);
+    if (this.camera === this.ortho) this.ortho.position.copy(target).addScaledVector(dir, -ORTHO_BACK);
+    this.controls.target.copy(target);
+    this.controls.update();
+    this.applying = false;
+  }
+
+  /** The current camera, in model coordinates, as the API expects it. */
+  cameraRequest() {
+    const c = this.camera;
+    const dir = new THREE.Vector3();
+    c.getWorldDirection(dir);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion);
+    const ortho = c === this.ortho;
+    const f = this.frame();
+    return {
+      position: this.world(c.position),
+      direction: [dir.x, dir.y, dir.z],
+      up: [up.x, up.y, up.z],
+      orthographic: ortho,
+      fov: ortho ? Math.PI / 4 : 2 * Math.atan(f.halfHeight),
+      height: ortho ? 2 * f.halfHeight : 10,
+      aspect: this.aspect,
+      origin: this.origin,
+    };
+  }
+
+  /** Half the view's size in the camera's own plane: metres when orthographic, units at 1 m when perspective. */
+  frame() {
+    if (this.camera === this.ortho) {
+      const h = this.halfHeight / this.ortho.zoom;
+      return { halfWidth: h * this.aspect, halfHeight: h };
+    }
+    const t = Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2) / this.persp.zoom;
+    return { halfWidth: t * this.aspect, halfHeight: t };
+  }
+
+  /** Orthographic views: keep the depth range tight around what is loaded, so surfaces do not flicker. */
+  fitDepth() {
+    const all = new THREE.Box3();
+    for (const m of this.model.children) if (m.geometry?.boundingBox) all.union(m.geometry.boundingBox);
+    if (all.isEmpty()) return;
+    const sphere = all.getBoundingSphere(new THREE.Sphere());
+    const dir = new THREE.Vector3();
+    this.ortho.getWorldDirection(dir);
+    const d = sphere.center.clone().sub(this.ortho.position).dot(dir);
+    const near = Math.max(0, d - sphere.radius - 1);
+    const far = Math.max(near + 1, d + sphere.radius + 1);
+    if (near !== this.ortho.near || far !== this.ortho.far) {
+      this.ortho.near = near;
+      this.ortho.far = far;
+      this.ortho.updateProjectionMatrix();
+    }
   }
 
   itemsBox() {
     const box = new THREE.Box3();
-    for (const m of this.items || []) box.union(m.geometry.boundingBox);
-    if (box.isEmpty()) box.setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(1, 1, 1));
+    for (const m of this.items) box.union(m.geometry.boundingBox);
     return box;
   }
 
-  markerSize() {
-    const s = this.itemsBox().getSize(new THREE.Vector3()).length();
-    return Math.min(0.08, Math.max(0.02, s * 0.01));
+  /** Zoom to a box given in model coordinates ({ min, max }). */
+  fitModelBox(box) {
+    this.fitBox(new THREE.Box3(this.local(box.min), this.local(box.max)));
   }
 
-  setSavedView(detail) {
-    const vp = detail && detail.viewpoint;
-    const o = this.origin;
-    // how much to show around the clash point: enough for the smaller of the two items
-    const sizes = [1, 2].map((role) => {
-      const box = new THREE.Box3();
-      for (const m of this.items) if (m.userData.role === role) box.union(m.geometry.boundingBox);
-      return box.isEmpty() ? Infinity : box.getSize(new THREE.Vector3()).length();
-    });
-    const smaller = Math.min(...sizes);
-    const radius = Number.isFinite(smaller) ? Math.min(6, Math.max(1.5, 1.2 * smaller)) : 2;
-    if (vp) {
-      const pos = new THREE.Vector3(vp.position[0] - o[0], vp.position[1] - o[1], vp.position[2] - o[2]);
-      const dir = new THREE.Vector3(...vp.direction).normalize();
-      const up = new THREE.Vector3(...vp.up).normalize();
-      const fov = Math.min(100, Math.max(15, vp.fov * 180 / Math.PI));
-      // the camera saved in Navisworks; orbit around the clash point when it looks at it
-      const ahead = Math.max(0.5, pos.clone().negate().dot(dir));
-      this.saved = { pos, target: pos.clone().addScaledVector(dir, ahead), up, fov };
-      // the same direction, closer, so the clash fills the view
-      const dist = Math.min(ahead, radius / Math.sin((fov * Math.PI / 180) / 2));
-      this.focus = { pos: new THREE.Vector3().addScaledVector(dir, -dist), target: new THREE.Vector3(), up, fov };
-    } else {
-      const dir = new THREE.Vector3(-1, -1.2, -0.9).normalize();
-      const dist = radius / Math.sin((50 * Math.PI / 180) / 2);
-      this.focus = { pos: new THREE.Vector3().addScaledVector(dir, -dist), target: new THREE.Vector3(), up: new THREE.Vector3(0, 0, 1), fov: 50 };
-      this.saved = null;
-    }
-  }
-
-  apply(v) {
-    if (!v) return;
-    this.camera.fov = v.fov;
-    this.camera.position.copy(v.pos);
-    this.camera.updateProjectionMatrix();
-    if (this.controls) {
-      this.controls.target.copy(v.target);
-      this.controls.update();
-    } else {
-      this.camera.lookAt(v.target);
-    }
-    this.render();
-  }
-
-  /** Close view of the clash, looking the way the Navisworks view looks. */
-  clashView() { this.apply(this.focus); }
-
-  /** Exactly the camera saved with the clash in Navisworks. */
-  savedView() { this.apply(this.saved || this.focus); }
-
-  get hasSavedView() { return !!this.saved; }
-
-  fitItems() {
-    const box = this.itemsBox();
+  /** Zoom to a box (in the view's own coordinates), keeping the viewing direction. */
+  fitBox(box) {
+    if (!box || box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3());
     const radius = Math.max(0.3, box.getSize(new THREE.Vector3()).length() / 2);
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
-    const dist = radius / Math.sin((this.camera.fov * Math.PI / 180) / 2) * 1.1;
-    this.camera.position.copy(center).addScaledVector(dir, -dist);
+    this.applying = true;
+    if (this.camera === this.ortho) {
+      this.ortho.zoom = this.halfHeight / (radius * 1.15);
+      this.ortho.position.copy(center).addScaledVector(dir, -ORTHO_BACK);
+      this.ortho.updateProjectionMatrix();
+    } else {
+      const dist = radius / Math.sin(THREE.MathUtils.degToRad(this.persp.fov) / 2) * 1.1;
+      this.persp.position.copy(center).addScaledVector(dir, -dist);
+    }
     if (this.controls) { this.controls.target.copy(center); this.controls.update(); } else this.camera.lookAt(center);
+    this.applying = false;
     this.render();
+    this.emit('moved');
+    this.emit('idle');
   }
 
   render() {
+    if (this.camera === this.ortho) this.fitDepth();
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Render the saved clash view to a PNG data URL (for reports). */
+  /** Render to a PNG data URL (for reports). */
   snapshot(width = 640, height = 400) {
     this.resize(width, height);
-    this.clashView();
     this.render();
     return this.canvas.toDataURL('image/png');
   }
+
+  dispose() {
+    this.clear();
+    this.controls?.dispose();
+    this.renderer.dispose();
+  }
+}
+
+/**
+ * Cameras for one clash. focus: a close view of the two items from the direction of the Navisworks
+ * viewpoint; saved: the Navisworks viewpoint itself (null when the clash has none).
+ */
+export function clashCameras(viewer, detail) {
+  const vp = detail && detail.viewpoint;
+  const point = detail.point;
+  const sizes = [1, 2].map((role) => {
+    const box = new THREE.Box3();
+    for (const m of viewer.items) if (m.userData.role === role) box.union(m.geometry.boundingBox);
+    return box.isEmpty() ? Infinity : box.getSize(new THREE.Vector3()).length();
+  });
+  const smaller = Math.min(...sizes);
+  const radius = Number.isFinite(smaller) ? Math.min(6, Math.max(1.5, 1.2 * smaller)) : 2;
+  const fov = Math.PI * 50 / 180;
+  const dir = v3(vp ? vp.direction : [-1, -1.2, -0.9]).normalize();
+  const dist = radius / Math.sin(fov / 2);
+  const focus = {
+    orthographic: false, fov, aspect: 0, fit: false, up: vp ? vp.up : [0, 0, 1], direction: dir.toArray(), target: point,
+    position: [point[0] - dir.x * dist, point[1] - dir.y * dist, point[2] - dir.z * dist],
+  };
+  const saved = vp ? { ...vp, target: point } : null;
+  return { focus, saved };
 }

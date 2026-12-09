@@ -15,15 +15,18 @@ public sealed class SceneOptions
 
 public sealed class SceneStats
 {
-    public int ItemFragments, ContextFragments, Triangles, BoxFallbacks, SkippedLines;
+    public int ItemFragments, ContextFragments, Triangles, BoxFallbacks, SkippedLines, InView;
+    /// <summary>Distance from the camera to the first object straight ahead, or -1.</summary>
+    public double Focus = -1;
 }
 
 /// <summary>
 /// Builds the 3D scene around one clash: the two clashing objects and nearby context,
 /// as triangle batches relative to the clash point (so single precision is enough).
-/// Binary layout (little-endian): "NWS1", u32 batch count, f64 origin xyz, then per batch:
-/// u8 role, 3 pad bytes, u32 0xRRGGBB, f32 opacity, u32 vertex count, u32 index count,
-/// f32 positions[3 * vertex count], u32 indices[index count].
+/// Binary layout (little-endian): "NWS2", u32 batch count, f64 origin xyz, f64 focus distance (or -1),
+/// u32 objects shown, u32 objects in view, u32 triangles, u32 0, then per batch:
+/// u8 role, 3 pad bytes, u32 0xRRGGBB (the object's own colour), f32 opacity, u32 vertex count,
+/// u32 index count, f32 positions[3 * vertex count], u32 indices[index count].
 /// </summary>
 public static class SceneBuilder
 {
@@ -52,7 +55,7 @@ public static class SceneBuilder
             {
                 if (!used.Add(f)) continue;
                 stats.ItemFragments++;
-                Add(f, role, role == SceneRole.Item1 ? 0xe53935 : 0x43a047, 1);
+                Add(f, role, fr.Color[f], 1 - Math.Clamp(fr.Transparency[f], 0, 0.9f));
             }
         }
 
@@ -84,17 +87,17 @@ public static class SceneBuilder
                 budget -= Add(f, SceneRole.Context, fr.Color[f], 1 - Math.Clamp(fr.Transparency[f], 0, 0.9f));
             }
         }
-        return Write(batches.Values, ox, oy, oz);
+        return Write(batches.Values.Select(b => (b.Role, b.Color, b.Opacity, b.Pos, b.Idx)), [ox, oy, oz], stats);
 
         int Add(int f, SceneRole role, int color, float opacity)
         {
             if (fr.Primitive[f] != 4) { stats.SkippedLines++; return 0; }
-            var key = (role, role == SceneRole.Context ? color ^ ((int)(opacity * 10) << 24) : color);
+            var key = (role, color ^ ((int)(opacity * 10) << 24));
             if (!batches.TryGetValue(key, out var bt))
                 batches[key] = bt = new Batch { Role = role, Color = color, Opacity = opacity };
             var xf = fr.Xform[f];
             int baseV = bt.Pos.Count / 3;
-            var mesh = geo.Mesh(fr.Geometry[f]);
+            var mesh = geo.CachedMesh(fr.Geometry[f]);
             if (mesh == null)
             {
                 if (role == SceneRole.Context) return 0;
@@ -145,19 +148,23 @@ public static class SceneBuilder
         return list;
     }
 
-    static byte[] Write(IEnumerable<Batch> batches, double ox, double oy, double oz)
+    public static byte[] Write(IEnumerable<(SceneRole Role, int Color, float Opacity, List<float> Pos, List<int> Idx)> batches, double[] origin, SceneStats stats)
     {
         var list = batches.Where(b => b.Idx.Count > 0).OrderBy(b => b.Role == SceneRole.Context ? 0 : 1).ToList();
-        long size = 8 + 24;
+        long size = 56;
         foreach (var b in list) size += 20 + 4L * b.Pos.Count + 4L * b.Idx.Count;
         var o = new byte[size];
         var s = o.AsSpan();
-        "NWS1"u8.CopyTo(s);
+        "NWS2"u8.CopyTo(s);
         BinaryPrimitives.WriteUInt32LittleEndian(s[4..], (uint)list.Count);
-        BinaryPrimitives.WriteDoubleLittleEndian(s[8..], ox);
-        BinaryPrimitives.WriteDoubleLittleEndian(s[16..], oy);
-        BinaryPrimitives.WriteDoubleLittleEndian(s[24..], oz);
-        int p = 32;
+        BinaryPrimitives.WriteDoubleLittleEndian(s[8..], origin[0]);
+        BinaryPrimitives.WriteDoubleLittleEndian(s[16..], origin[1]);
+        BinaryPrimitives.WriteDoubleLittleEndian(s[24..], origin[2]);
+        BinaryPrimitives.WriteDoubleLittleEndian(s[32..], stats.Focus);
+        BinaryPrimitives.WriteInt32LittleEndian(s[40..], stats.ItemFragments + stats.ContextFragments);
+        BinaryPrimitives.WriteInt32LittleEndian(s[44..], stats.InView);
+        BinaryPrimitives.WriteInt32LittleEndian(s[48..], stats.Triangles);
+        int p = 56;
         foreach (var b in list)
         {
             o[p] = (byte)b.Role;

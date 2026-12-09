@@ -6,6 +6,7 @@ using System.Web;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using NavisEagles.Nwd.Api;
+using NavisEagles.Nwd.Update;
 
 namespace NavisEagles.ClashViewer;
 
@@ -26,13 +27,23 @@ public sealed class MainForm : Form
     readonly string? selfTestDir;
     string? lastFolder;
 
+    /// <summary>Started by the updater after installing a new version: say so once the page is up.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool JustUpdated { get; init; }
+
     public MainForm(string? file, string? selfTest = null)
     {
         startupFile = file;
         selfTestDir = selfTest;
         settingsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NavisEagles", "ClashViewer");
         uiDir = Path.Combine(AppContext.BaseDirectory, "ui");
-        api = new ViewerApi { SettingsDirectory = settingsDir };
+        var version = typeof(MainForm).Assembly.GetName().Version ?? new Version(0, 0, 0);
+        var updater = selfTest == null
+            ? new Updater(new Version(version.Major, version.Minor, Math.Max(0, version.Build)), Path.Combine(settingsDir, "updates"), AppContext.BaseDirectory)
+            : null;
+        api = new ViewerApi { SettingsDirectory = settingsDir, Updates = updater, ApplyUpdate = updater == null ? null : StartUpdate };
+        if (updater != null)
+            Task.Run(() => { Installer.CleanOld(AppContext.BaseDirectory); updater.CleanStaging(); });
 
         Text = "Clash Viewer";
         using (var s = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico"))
@@ -91,6 +102,11 @@ public sealed class MainForm : Form
 
         if (startupFile != null) Open(startupFile);
         if (selfTestDir != null) core.NavigationCompleted += async (_, e) => await SelfTestAsync(e.IsSuccess, e.WebErrorStatus.ToString());
+        if (JustUpdated)
+        {
+            var v = typeof(MainForm).Assembly.GetName().Version;
+            core.NavigationCompleted += (_, _) => Post(new { type = "updated", version = v?.ToString(3) });
+        }
         web.Source = new Uri(Origin + "/index.html");
     }
 
@@ -133,6 +149,37 @@ public sealed class MainForm : Form
             await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, png);
         File.WriteAllText(Path.Combine(selfTestDir!, "selftest.txt"), report.ToString());
         Close();
+    }
+
+    /// <summary>Start the downloaded version in its install mode, then close so it can replace this one.</summary>
+    void StartUpdate(string stagedFolder)
+    {
+        BeginInvoke(() =>
+        {
+            try
+            {
+                var start = new ProcessStartInfo(Path.Combine(stagedFolder, "ClashViewer.exe"))
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = stagedFolder,
+                };
+                start.ArgumentList.Add("--apply-update");
+                start.ArgumentList.Add(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar));
+                start.ArgumentList.Add("--wait-pid");
+                start.ArgumentList.Add(Environment.ProcessId.ToString());
+                if (api.Document?.Path is { } open)
+                {
+                    start.ArgumentList.Add("--reopen");
+                    start.ArgumentList.Add(open);
+                }
+                Process.Start(start);
+                Close();
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
+            {
+                Post(new { type = "error", message = "The update could not be started: " + ex.Message });
+            }
+        });
     }
 
     void Open(string path)

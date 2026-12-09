@@ -12,15 +12,16 @@ It is meant for engineers who receive clash-checked NWDs from consultants and ne
 | | |
 |---|---|
 | **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). |
-| **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Filter by status, search, sort, and fold or unfold clash groups. |
-| **3D view** | The two clashing items in red and green, the model around them in grey, and a yellow marker on the clash point. Orbit, pan and zoom, a see-through mode, and the camera saved in Navisworks. |
+| **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Filter by status, assignee, model file and level; search; sort; group by clash group, model file, assignee, level, status or test; and choose the columns. *All tests* lists every clash in the file together. |
+| **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours, with an optional section box around the clash. Orbit, pan, zoom and a see-through mode in both. |
+| **Viewpoints** | The viewpoints and folders saved in the NWD, each with its section planes, markups (clouds, arrows, lines, text) and comments, drawn as Navisworks draws them. You can look around and go back to the saved view. |
 | **Item details** | The model file each item comes from, its path in the selection tree and all its properties. For Revit items, it shows the **Element ID**, category, family, type, level, workset and **IFC GUID**. |
-| **Reports** | Excel (a summary sheet and a clash sheet), HTML with pictures, BCF 2.1 for Revit and other BIM tools, and CSV. You can export everything or only the current test. |
+| **Reports** | Excel (a summary sheet and a clash sheet), HTML with pictures, BCF 2.1 for Revit and other BIM tools, and CSV. By default a report holds the clashes the list shows, in its order. |
 
 ## For engineers: getting started
 
-1. Get the **ClashViewer-win-x64** zip from your BIM coordinator, or from this repository's *Actions* tab (see [Building](#building)).
-2. Unzip it to a folder on your own drive, such as `C:\Tools\ClashViewer`. It starts faster from a local folder than from Google Drive or a network share.
+1. Download **ClashViewer-win-x64.zip** from the newest version on this repository's [Releases](https://github.com/RukasuRi-96/NavisEagles/releases) page.
+2. Unzip it to a folder on your own drive that you can change, such as `Documents\ClashViewer`. It starts faster from a local folder than from Google Drive or a network share, and the **Update** button needs to be able to replace its files.
 3. Double-click **ClashViewer.exe**.
    - The first time, Windows may warn that the app is from an unknown publisher, because it isn't code-signed. Click **More info → Run anyway**.
    - It needs the Microsoft Edge WebView2 Runtime, which is already part of Windows 10 and 11. If it is missing, the app says so; ask IT to install the "Evergreen" WebView2 Runtime.
@@ -30,12 +31,30 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 
 ### Working through clashes
 
-- Pick a test on the left, then a clash in the list. **↑ / ↓** move to the previous or next clash.
+- Pick a test on the left (or *All tests*), then a clash in the list. **↑ / ↓** move to the previous or next clash.
+- To see what one team has to fix in each model, set **Assigned to** (for example `pece`) and **Group by** *Item 1 model file* or *Item 2 model file*.
+  Each file's clashes are then listed in Element ID order, ready to work through in Revit.
+  *Export* with *Only the clashes shown* ticked gives the same list in Excel.
+- *Columns* chooses what the list shows; the choice is remembered.
 - In the 3D view: left-drag to orbit, right-drag (or Shift + drag) to pan, and use the wheel to zoom.
-  **C** gives a close view of the clash, **V** the camera saved in Navisworks, and **F** zooms to the two whole items.
-- *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash). *See-through* makes it transparent.
-- Click a status at the top of the list to show or hide clashes with that status.
+  **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
+- In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).
+  In the Navisworks view, the largest objects load first and smaller ones fill in when you stop moving.
+  *Red / green* highlights the two items; *See-through* makes the rest transparent.
 - Press **F1** for the built-in help.
+
+### Viewpoints and markups
+
+- The **Viewpoints** tab lists the viewpoints saved in the NWD, in their folders. Search finds names and markup text.
+- Opening one shows its camera, section planes and markups as Navisworks shows them; text markups and comments are also listed on the right.
+- Drag to look around: the markups hide, as in Navisworks, and **V** (or *Saved view*) goes back. **↑ / ↓** move between viewpoints and **M** turns markups on or off.
+
+### Updating
+
+Clash Viewer checks this repository's Releases page when it starts. When there is a newer version, the **Update** button at the top right gets a dot.
+Click it to see what changed, then *Download and install*: the download is checked against its published SHA-256 checksum, Clash Viewer closes, replaces its files and opens again with the same NWD.
+If anything goes wrong, the old files are put back.
+If the program's folder can't be changed with your Windows account (for example under `C:\Program Files`), it says so; copy the folder somewhere you can change, or ask IT.
 
 ### Finding a clash in Revit
 
@@ -50,6 +69,8 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 - **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files, and so far it has been tested on one consultant NWD (December 2026).
   NWDs from other Navisworks versions may not open, or some values may be missing. If that happens, keep the file and report it.
 - Some shapes may show as plain boxes when their geometry can't be read. Lines (such as centrelines) aren't drawn.
+- Viewpoints: objects hidden in a viewpoint, and colour or transparency overrides saved with it, aren't applied yet. Section planes are; a viewpoint's own section *box* isn't read yet.
+  Comments on viewpoints are read in the same layout as clash comments, but the test file had none, so they are untested.
 - Navisworks' *Grid Location* isn't shown yet; the level is.
 
 ## Command-line tool
@@ -69,8 +90,26 @@ clashview props  model.nwd 12345
 Each push that changes `ClashViewer/` runs the **Clash Viewer** workflow on a Windows runner. The workflow:
 - builds the app and runs the unit tests;
 - starts the packaged app in self-test mode and checks that it opens without errors;
+- installs one copy over another that is still open, as the **Update** button does, and checks the files were replaced and the program restarted;
 - checks the command-line tool;
-- uploads **ClashViewer-win-x64** (the folder to zip and share) and a self-test screenshot as artifacts.
+- uploads **ClashViewer-win-x64** (the program folder) and a self-test screenshot as artifacts.
+
+### Publishing a new version
+
+1. Add a section for the new version at the top of `ClashViewer/CHANGELOG.md`, such as `## 0.3.0`. Write it for engineers: it is what the **Update** window shows.
+2. Set the same number in `<Version>` in `ClashViewer/Directory.Build.props`, and commit.
+3. Tag that commit and push the tag:
+
+   ```bash
+   git tag v0.3.0
+   ```
+
+   ```bash
+   git push origin v0.3.0
+   ```
+
+The workflow then builds and tests that version and, if everything passes, publishes a GitHub release with `ClashViewer-win-x64.zip`, its `.sha256` checksum and the changelog section as notes.
+Every Clash Viewer that checks for updates then offers it. Pre-releases and drafts are never offered.
 
 To build it yourself you need the .NET 10 SDK:
 
@@ -92,11 +131,12 @@ On other systems you can preview the interface in a browser with `dotnet run --p
 | `ClashViewer/src/ClashViewer.App` | The Windows program: a window that hosts the interface in WebView2 and serves it from memory, with no network port. |
 | `ClashViewer/src/ClashViewer.Cli` | `clashview`, the command-line tool. |
 | `ClashViewer/ui` | The interface (HTML, CSS and JavaScript, with three.js for the 3D view). |
-| `ClashViewer/tests` | Unit tests. They use small synthetic files, so no project model is stored in the repository. |
+| `ClashViewer/tests` | Unit tests. They use small synthetic files and a local stand-in for GitHub, so no project model is stored in the repository. |
+| `ClashViewer/CHANGELOG.md` | What changed in each version; the release notes shown by the **Update** button. |
 | `docs/nwd-format.md` | Notes on the parts of the NWD format that Clash Viewer reads. |
 
 Don't commit project models, NWDs or exported reports to this repository.
-The list of recent files is kept in `%LOCALAPPDATA%\NavisEagles\ClashViewer`.
+Settings, the list of recent files and downloaded updates are kept in `%LOCALAPPDATA%\NavisEagles\ClashViewer`.
 
 ## Licences
 

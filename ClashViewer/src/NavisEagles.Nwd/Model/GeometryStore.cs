@@ -40,6 +40,53 @@ public sealed class GeometryStore
         try { return MeshDecoder.Decode(Blob(i)); }
         catch (Exception e) when (e is InvalidDataException or IndexOutOfRangeException or ArgumentOutOfRangeException) { return null; }
     }
+
+    // Recently used meshes, so moving the camera does not decode the same geometry again.
+    readonly Dictionary<int, (Mesh? Mesh, long Used)> cache = new();
+    readonly object cacheGate = new();
+    long cacheBytes, clock;
+    const long CacheLimit = 512L << 20;
+    static readonly Mesh NoMesh = new() { Positions = [], Indices = [] };
+
+    /// <summary>Like <see cref="Mesh"/>, keeping recently used meshes in memory. Safe to call from several threads.</summary>
+    public Mesh? CachedMesh(int i)
+    {
+        lock (cacheGate)
+        {
+            if (cache.TryGetValue(i, out var hit))
+            {
+                cache[i] = (hit.Mesh, ++clock);
+                return ReferenceEquals(hit.Mesh, NoMesh) ? null : hit.Mesh;
+            }
+        }
+        var m = Mesh(i) ?? NoMesh;
+        lock (cacheGate)
+        {
+            if (cache.TryAdd(i, (m, ++clock)))
+            {
+                cacheBytes += 64 + 4L * (m.Positions.Length + m.Indices.Length);
+                if (cacheBytes > CacheLimit) Trim();
+            }
+        }
+        return ReferenceEquals(m, NoMesh) ? null : m;
+    }
+
+    /// <summary>Triangle count of blob i if it has been decoded, else -1.</summary>
+    public int KnownTriangles(int i)
+    {
+        lock (cacheGate) return cache.TryGetValue(i, out var hit) ? hit.Mesh!.Indices.Length / 3 : -1;
+    }
+
+    void Trim()
+    {
+        // drop the least recently used meshes until the cache is at 70 % of its limit
+        foreach (var (key, value) in cache.OrderBy(kv => kv.Value.Used).ToList())
+        {
+            if (cacheBytes <= CacheLimit * 7 / 10) break;
+            cache.Remove(key);
+            cacheBytes -= 64 + 4L * (value.Mesh!.Positions.Length + value.Mesh.Indices.Length);
+        }
+    }
 }
 
 /// <summary>

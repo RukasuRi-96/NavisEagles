@@ -1,0 +1,209 @@
+using System.Buffers.Binary;
+
+namespace NavisEagles.Nwd.Model;
+
+/// <summary>What the camera sees, for <see cref="ViewSceneBuilder"/>. All coordinates are in metres, in the model's coordinates.</summary>
+public sealed class ViewRequest
+{
+    public double[] Position { get; init; } = [0, 0, 0];
+    public double[] Direction { get; init; } = [0, 0, -1];
+    public double[] Up { get; init; } = [0, 1, 0];
+    public bool Orthographic { get; init; }
+    /// <summary>Vertical field of view in radians (perspective).</summary>
+    public double Fov { get; init; } = Math.PI / 4;
+    /// <summary>Height of the view in metres (orthographic).</summary>
+    public double Height { get; init; } = 10;
+    /// <summary>Width / height of the window.</summary>
+    public double Aspect { get; init; } = 1.6;
+    /// <summary>Section planes: point xyz then normal xyz; the side the normal points to is kept.</summary>
+    public double[][]? Planes { get; init; }
+    /// <summary>Section box: only what is inside is kept.</summary>
+    public double[]? BoxMin { get; init; }
+    public double[]? BoxMax { get; init; }
+    /// <summary>Selection tree nodes to draw as clash item 1 and item 2 (with everything under them).</summary>
+    public int[]? Item1 { get; init; }
+    public int[]? Item2 { get; init; }
+    /// <summary>Most triangles to send.</summary>
+    public int Budget { get; init; } = 1_500_000;
+    /// <summary>Smallest object to send, as a fraction of the view height.</summary>
+    public double MinSize { get; init; } = 0.003;
+    /// <summary>Point that positions are given relative to; the camera position when not set.</summary>
+    public double[]? Origin { get; init; }
+}
+
+/// <summary>
+/// Builds the part of the whole model that a camera sees, in each object's own colour, for the
+/// "Navisworks view" and saved viewpoints. Objects outside the view or cut away by the section
+/// planes or box are left out; the rest are taken largest on screen first until the triangle
+/// budget is used, so the main shapes appear at once and details fill in as the camera gets closer.
+/// The result uses the scene format of <see cref="SceneBuilder"/>.
+/// </summary>
+public static class ViewSceneBuilder
+{
+    public static byte[] Build(NwdDocument doc, ViewRequest v, CancellationToken cancel, out SceneStats stats)
+    {
+        var st = stats = new SceneStats();
+        var fr = doc.Fragments ?? throw new InvalidOperationException("No geometry in this file.");
+        var geo = doc.Geometry ?? throw new InvalidOperationException("No geometry in this file.");
+        double[] o = v.Origin is { Length: 3 } ? v.Origin : v.Position;
+
+        // camera frame
+        var d = Norm(v.Direction);
+        var r = Norm(Cross(d, v.Up));
+        if (double.IsNaN(r[0])) r = Norm(Cross(d, Math.Abs(d[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0]));
+        var u = Cross(r, d);
+        double aspect = Math.Clamp(v.Aspect, 0.1, 10);
+        double tanY = Math.Tan(Math.Clamp(v.Fov, 0.01, 3.0) / 2), tanX = tanY * aspect;
+        double halfH = Math.Max(v.Height, 1e-3) / 2, halfW = halfH * aspect;
+        const double Slack = 1.15;   // load a little past the edges so a small pan shows no gaps
+        var planes = (v.Planes ?? []).Where(p => p is { Length: 6 }).ToArray();
+
+        var highlight = new Dictionary<int, SceneRole>();
+        foreach (var (nodes, role) in new[] { (v.Item1, SceneRole.Item1), (v.Item2, SceneRole.Item2) })
+            foreach (var top in nodes ?? [])
+            {
+                if (top < 0 || top >= doc.Tree.Count) continue;
+                int end = doc.Tree.SubtreeEnd(top);
+                for (int n = top; n < end; n++)
+                    foreach (var f in fr.OfNode(n)) highlight.TryAdd(f, role);
+            }
+
+        // pick what is in view, with its size on screen
+        var box = fr.Box;
+        var picked = new List<(double size, int f)>();
+        double focus = double.MaxValue;
+        for (int f = 0; f < fr.Count; f++)
+        {
+            if (fr.Primitive[f] != 4 || fr.Geometry[f] < 0) continue;
+            int b = 6 * f;
+            double cx = (box[b] + box[b + 3]) / 2, cy = (box[b + 1] + box[b + 4]) / 2, cz = (box[b + 2] + box[b + 5]) / 2;
+            double hx = (box[b + 3] - box[b]) / 2, hy = (box[b + 4] - box[b + 1]) / 2, hz = (box[b + 5] - box[b + 2]) / 2;
+            if (hx < 0 || hy < 0 || hz < 0 || double.IsNaN(cx)) continue;
+            double rad = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+
+            if (v.BoxMin is { Length: 3 } bmin && v.BoxMax is { Length: 3 } bmax &&
+                (box[b] > bmax[0] || box[b + 3] < bmin[0] || box[b + 1] > bmax[1] || box[b + 4] < bmin[1] || box[b + 2] > bmax[2] || box[b + 5] < bmin[2]))
+                continue;
+            bool cut = false;
+            foreach (var p in planes)
+            {
+                // farthest corner on the kept side
+                double s = p[3] * (cx - p[0]) + p[4] * (cy - p[1]) + p[5] * (cz - p[2])
+                         + Math.Abs(p[3]) * hx + Math.Abs(p[4]) * hy + Math.Abs(p[5]) * hz;
+                if (s < 0) { cut = true; break; }
+            }
+            if (cut) continue;
+
+            double ex = cx - v.Position[0], ey = cy - v.Position[1], ez = cz - v.Position[2];
+            double z = ex * d[0] + ey * d[1] + ez * d[2];
+            double x = ex * r[0] + ey * r[1] + ez * r[2];
+            double y = ex * u[0] + ey * u[1] + ez * u[2];
+            double size;
+            if (v.Orthographic)
+            {
+                if (z + rad < 0) continue;
+                if (Math.Abs(x) - rad > halfW * Slack || Math.Abs(y) - rad > halfH * Slack) continue;
+                size = rad / halfH;
+            }
+            else
+            {
+                if (z + rad < 0.01) continue;
+                if (Math.Abs(x) - rad * Math.Sqrt(1 + tanX * tanX) > Math.Max(z, 0) * tanX * Slack) continue;
+                if (Math.Abs(y) - rad * Math.Sqrt(1 + tanY * tanY) > Math.Max(z, 0) * tanY * Slack) continue;
+                size = z <= rad ? 1e9 : rad / (z * tanY);
+            }
+            bool item = highlight.ContainsKey(f);
+            st.InView++;
+            if (!item && size < v.MinSize) continue;
+            picked.Add((item ? double.MaxValue : size, f));
+
+            // distance to the first object straight ahead, so orbiting turns around something sensible
+            if (Math.Abs(x) <= hx + hy + hz && Math.Abs(y) <= hx + hy + hz)
+            {
+                double t = RayBox(v.Position, d, box, b);
+                if (t > 0 && t < focus) focus = t;
+            }
+        }
+        picked.Sort((a, b) => b.size.CompareTo(a.size));
+        cancel.ThrowIfCancellationRequested();
+
+        // decode in parallel, a block at a time, until the budget is used
+        var batches = new Dictionary<(SceneRole, int, int), Batch>();
+        int budget = Math.Max(10_000, v.Budget);
+        const int Block = 1024;
+        for (int start = 0; start < picked.Count && budget > 0; start += Block)
+        {
+            cancel.ThrowIfCancellationRequested();
+            int end = Math.Min(picked.Count, start + Block);
+            var meshes = new Mesh?[end - start];
+            Parallel.For(start, end, new ParallelOptions { CancellationToken = cancel }, i =>
+                meshes[i - start] = geo.CachedMesh(fr.Geometry[picked[i].f]));
+            for (int i = start; i < end && budget > 0; i++)
+            {
+                var mesh = meshes[i - start];
+                if (mesh == null || mesh.Indices.Length == 0) { st.BoxFallbacks++; continue; }
+                int f = picked[i].f;
+                var role = highlight.GetValueOrDefault(f, SceneRole.Context);
+                float opacity = 1 - Math.Clamp(fr.Transparency[f], 0, 0.9f);
+                var key = (role, fr.Color[f], (int)Math.Round(opacity * 20));
+                if (!batches.TryGetValue(key, out var bt))
+                    batches[key] = bt = new Batch { Role = role, Color = fr.Color[f], Opacity = opacity };
+                bt.Add(mesh, fr.Xform[f], o);
+                int tris = mesh.Indices.Length / 3;
+                budget -= tris;
+                st.Triangles += tris;
+                if (role == SceneRole.Context) st.ContextFragments++; else st.ItemFragments++;
+            }
+        }
+        st.Focus = focus == double.MaxValue ? -1 : focus;
+        return SceneBuilder.Write(batches.Values.Select(b => (b.Role, b.Color, b.Opacity, b.Pos, b.Idx)), o, st);
+    }
+
+    sealed class Batch
+    {
+        public SceneRole Role;
+        public int Color;
+        public float Opacity;
+        public List<float> Pos = new();
+        public List<int> Idx = new();
+
+        public void Add(Mesh mesh, Transform xf, double[] o)
+        {
+            int baseV = Pos.Count / 3;
+            var p = mesh.Positions;
+            Pos.EnsureCapacity(Pos.Count + p.Length);
+            for (int k = 0; k + 2 < p.Length; k += 3)
+            {
+                xf.Apply(p[k], p[k + 1], p[k + 2], out var x, out var y, out var z);
+                Pos.Add((float)(x - o[0])); Pos.Add((float)(y - o[1])); Pos.Add((float)(z - o[2]));
+            }
+            Idx.EnsureCapacity(Idx.Count + mesh.Indices.Length);
+            foreach (var i in mesh.Indices) Idx.Add(baseV + i);
+        }
+    }
+
+    static double RayBox(double[] p, double[] d, double[] box, int b)
+    {
+        double t0 = 0, t1 = double.MaxValue;
+        for (int a = 0; a < 3; a++)
+        {
+            if (Math.Abs(d[a]) < 1e-12)
+            {
+                if (p[a] < box[b + a] || p[a] > box[b + 3 + a]) return -1;
+                continue;
+            }
+            double ta = (box[b + a] - p[a]) / d[a], tb = (box[b + 3 + a] - p[a]) / d[a];
+            if (ta > tb) (ta, tb) = (tb, ta);
+            t0 = Math.Max(t0, ta); t1 = Math.Min(t1, tb);
+            if (t0 > t1) return -1;
+        }
+        return t0;
+    }
+
+    static double[] Cross(double[] a, double[] b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    static double[] Norm(double[] a)
+    {
+        double l = Math.Sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        return [a[0] / l, a[1] / l, a[2] / l];
+    }
+}

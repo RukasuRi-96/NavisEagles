@@ -14,18 +14,23 @@
     <div class="brand"><img src="img/icon.svg" alt=""><span>Clash Viewer</span></div>
     <button id="btnOpen" class="btn primary" title="Open an NWD file (Ctrl+O)">Open NWD…</button>
     <div id="fileInfo" class="file-info"></div>
+    <nav id="modes" class="modes" role="tablist" aria-label="Screens" hidden>
+      <button role="tab" data-mode="clashes" aria-selected="true">Clashes</button>
+      <button role="tab" data-mode="views" aria-selected="false">Viewpoints <span id="viewCount" class="count"></span></button>
+    </nav>
     <div class="spacer"></div>
     <div class="menu" id="exportMenu">
       <button id="btnExport" class="btn" disabled aria-haspopup="true" aria-expanded="false">Export ▾</button>
       <div class="menu-list" role="menu" hidden>
-        <button role="menuitem" data-export="xlsx">Excel workbook (.xlsx)<small>All tests, one row per clash</small></button>
+        <button role="menuitem" data-export="xlsx">Excel workbook (.xlsx)<small>One row per clash</small></button>
         <button role="menuitem" data-export="html">HTML report<small>Opens in any browser; prints well</small></button>
         <button role="menuitem" data-export="bcf">BCF 2.1 (.bcfzip)<small>For Revit and other BCF tools</small></button>
         <button role="menuitem" data-export="csv">CSV (.csv)</button>
+        <label class="menu-check"><input type="checkbox" id="exportShown" checked> <span id="exportShownLabel">Only the clashes shown in the list</span></label>
         <label class="menu-check"><input type="checkbox" id="exportPictures"> Add a picture of each clash (HTML and BCF; slower)</label>
-        <label class="menu-check"><input type="checkbox" id="exportCurrentTest" checked> HTML and BCF: only the current test</label>
       </div>
     </div>
+    <button id="btnUpdate" class="btn update-btn" title="Check for a newer version" hidden>Update<span id="updateDot" class="update-dot" hidden></span></button>
     <button id="btnHelp" class="btn ghost" title="Help (F1)">?</button>
   </header>
 
@@ -34,7 +39,7 @@
       <div class="empty-card">
         <img src="img/icon.svg" alt="" class="empty-icon">
         <h1>Open a Navisworks NWD file</h1>
-        <p>See its Clash Detective tests and results, look at each clash in 3D, and export them to Excel, HTML or BCF.</p>
+        <p>See its Clash Detective results and saved viewpoints, look at each clash in 3D, and export them to Excel, HTML or BCF.</p>
         <p class="muted">The file is read on this computer. Nothing is uploaded and no Navisworks or Autodesk account is needed.</p>
         <button id="btnOpen2" class="btn primary big">Open NWD…</button>
         <p class="muted small">You can also drop an .nwd file on this window.</p>
@@ -75,22 +80,36 @@
           </div>
           <div class="filters">
             <div id="statusChips" class="chips" role="group" aria-label="Show statuses"></div>
-            <input id="resultFilter" type="search" placeholder="Search name, element ID, level, assignee…" aria-label="Search clashes">
+            <div class="filter-row">
+              <select id="fAssigned" class="filter" aria-label="Assigned to"></select>
+              <select id="fFile" class="filter" aria-label="Model file"></select>
+              <select id="fLevel" class="filter" aria-label="Level"></select>
+              <button id="btnClearFilters" class="link-btn" hidden>Clear filters</button>
+            </div>
+            <div class="filter-row">
+              <input id="resultFilter" type="search" placeholder="Search name, element ID, level, file, assignee…" aria-label="Search clashes">
+              <label class="group-by">Group by
+                <select id="groupBy">
+                  <option value="group">Clash group</option>
+                  <option value="file1">Item 1 model file</option>
+                  <option value="file2">Item 2 model file</option>
+                  <option value="assigned">Assigned to</option>
+                  <option value="level">Level</option>
+                  <option value="status">Status</option>
+                  <option value="test">Test</option>
+                  <option value="none">Nothing</option>
+                </select>
+              </label>
+              <div class="menu" id="columnMenu">
+                <button class="btn small-btn" aria-haspopup="true" aria-expanded="false" title="Choose the columns">Columns ▾</button>
+                <div class="menu-list narrow" hidden><div id="columnList"></div></div>
+              </div>
+            </div>
           </div>
         </div>
         <div class="table-wrap" id="tableWrap">
           <table class="results" id="resultsTable">
-            <thead>
-              <tr>
-                <th data-sort="status" class="c-status">Status</th>
-                <th data-sort="name">Clash</th>
-                <th data-sort="level">Level</th>
-                <th data-sort="distance" class="num">Distance</th>
-                <th data-sort="item1">Item 1</th>
-                <th data-sort="item2">Item 2</th>
-                <th data-sort="assignedTo">Assigned</th>
-              </tr>
-            </thead>
+            <thead id="resultsHead"></thead>
             <tbody id="resultsBody"></tbody>
           </table>
           <div id="noResults" class="no-results" hidden>No clashes match these filters.</div>
@@ -102,10 +121,12 @@
         <div class="viewer" id="viewer">
           <canvas id="canvas3d"></canvas>
           <div class="viewer-tools">
-            <button class="tool" id="btnClashView" title="Close view of the clash, from the direction saved in Navisworks (C)">Clash view</button>
-            <button class="tool" id="btnSavedView" title="Exactly the camera saved with this clash in Navisworks (V)">Navisworks view</button>
+            <div class="seg" role="group" aria-label="View">
+              <button class="tool" id="btnClashView" aria-pressed="true" title="The two items and what is around them, close up (C)">Clash view</button>
+              <button class="tool" id="btnSavedView" aria-pressed="false" title="The clash's Navisworks viewpoint, with the whole model in its own colours (V)">Navisworks view</button>
+            </div>
             <button class="tool" id="btnFit" title="Zoom to the two items (F)">Fit items</button>
-            <label class="tool select" title="How much of the model around the clash to show">
+            <label class="tool select" id="aroundTool" title="How much of the model around the clash to show">
               Around
               <select id="contextMargin">
                 <option value="0">items only</option>
@@ -115,9 +136,21 @@
                 <option value="20">20 m</option>
               </select>
             </label>
-            <label class="tool check" title="See through the surrounding model"><input type="checkbox" id="ghostContext" checked> See-through</label>
+            <label class="tool select" id="boxTool" title="Cut away everything outside a box around the clash (B)" hidden>
+              Section box
+              <select id="sectionBox">
+                <option value="0">off</option>
+                <option value="0.5">0.5 m around</option>
+                <option value="1">1 m around</option>
+                <option value="3">3 m around</option>
+                <option value="8">8 m around</option>
+              </select>
+            </label>
+            <label class="tool check" title="See through the rest of the model"><input type="checkbox" id="ghostContext"> See-through</label>
+            <label class="tool check" title="Show the two items in red and green; untick to see their own colours"><input type="checkbox" id="highlightItems" checked> Red / green</label>
           </div>
-          <div class="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2</div>
+          <div class="legend" id="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2</div>
+          <div class="viewer-status" id="viewerStatus"></div>
           <div class="viewer-msg" id="viewerMsg" hidden></div>
           <div class="viewer-busy" id="viewerBusy" hidden><div class="spinner"></div></div>
         </div>
@@ -132,28 +165,66 @@
         </div>
       </section>
     </section>
+
+    <section id="viewsWorkspace" class="views-workspace" hidden>
+      <aside class="tests-pane">
+        <div class="pane-head">
+          <h2>Saved viewpoints</h2>
+          <input id="viewSearch" type="search" placeholder="Search names and notes" aria-label="Search viewpoints">
+        </div>
+        <ul id="viewTree" class="view-tree" aria-label="Saved viewpoints"></ul>
+        <div id="viewsEmpty" class="no-results" hidden>This file has no saved viewpoints.</div>
+      </aside>
+      <section class="view-pane">
+        <div class="viewer" id="viewViewer">
+          <canvas id="viewCanvas"></canvas>
+          <svg id="markupLayer" class="markup-layer" aria-hidden="true"></svg>
+          <div class="viewer-tools">
+            <button class="tool attention-able" id="btnViewSaved" title="Back to the saved viewpoint, with its markups (V)">Saved view</button>
+            <label class="tool check" title="Show the markups drawn on this viewpoint (M)"><input type="checkbox" id="showMarkups" checked> Markups</label>
+            <label class="tool check" title="See through the model"><input type="checkbox" id="viewGhost"> See-through</label>
+          </div>
+          <div class="viewer-status" id="viewStatus"></div>
+          <div class="viewer-busy" id="viewBusy" hidden><div class="spinner"></div></div>
+        </div>
+      </section>
+      <aside class="view-info" id="viewInfo"><p class="muted pad">Choose a viewpoint.</p></aside>
+    </section>
   </main>
 
   <dialog id="helpDialog" class="help">
     <h2>Clash Viewer</h2>
-    <p>Reads the Clash Detective results saved in a Navisworks NWD file, without Navisworks.</p>
+    <p>Reads the Clash Detective results and saved viewpoints in a Navisworks NWD file, without Navisworks.</p>
     <h3>Moving around the 3D view</h3>
     <ul>
-      <li><b>Left drag</b>: orbit around the clash · <b>Right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom</li>
-      <li><b>C</b>: close view of the clash · <b>V</b>: the camera saved in Navisworks · <b>F</b>: zoom to the two whole items</li>
+      <li><b>Left drag</b>: orbit · <b>Right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom</li>
+      <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items · <b>B</b>: section box on or off</li>
+      <li>The Navisworks view loads the largest objects first; smaller ones appear when you stop moving or zoom in.</li>
     </ul>
-    <h3>Results list</h3>
+    <h3>Clash list</h3>
     <ul>
       <li><b>↑ / ↓</b>: previous or next clash · click a column heading to sort</li>
-      <li>Click a status to show or hide clashes with that status</li>
+      <li>Filter by status, <i>Assigned to</i>, model file or level. <i>Group by</i> a model file lists that file's elements in Element ID order.</li>
       <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>
+      <li><i>Export</i> saves the clashes shown in the list, in the same order, unless you untick the option.</li>
+    </ul>
+    <h3>Viewpoints</h3>
+    <ul>
+      <li>Shows the viewpoints saved in Navisworks with their section cuts, markups and comments. Text markups are listed as notes.</li>
+      <li><b>↑ / ↓</b>: previous or next viewpoint · <b>V</b>: back to the saved view · <b>M</b>: markups on or off. Markups hide when you move, as in Navisworks.</li>
     </ul>
     <h3>Notes</h3>
     <ul>
       <li>Results are shown as last saved in Navisworks; this viewer does not re-run tests or change the file.</li>
-      <li>Some shapes may show as plain boxes when their geometry could not be read.</li>
+      <li>Some shapes may show as plain boxes or be missing when their geometry could not be read. Hidden objects and colour overrides saved with a viewpoint are not applied.</li>
     </ul>
     <form method="dialog"><button class="btn primary">Close</button></form>
+  </dialog>
+
+  <dialog id="updateDialog" class="help update-dialog">
+    <h2>Update Clash Viewer</h2>
+    <div id="updateBody"></div>
+    <div class="dlg-foot"><button class="btn" id="updateClose">Close</button></div>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
