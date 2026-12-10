@@ -7,6 +7,8 @@ on:
     paths: ['ClashViewer/**', '.github/workflows/clash-viewer.yml']
   pull_request:
     paths: ['ClashViewer/**', '.github/workflows/clash-viewer.yml']
+  release:
+    types: [published]    # a release published on the GitHub website, which makes its tag there too
   workflow_dispatch:
 
 permissions:
@@ -114,6 +116,10 @@ jobs:
     needs: windows
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # a release made on the website starts two runs (the new tag, and the release): one at a time
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -147,5 +153,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" ClashViewer-win-x64.zip ClashViewer-win-x64.zip.sha256 \
-            --repo "$GITHUB_REPOSITORY" --title "Clash Viewer ${TAG#v}" --notes-file notes.md --verify-tag
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # published on the website: add the package, and the notes the Update window shows
+            gh release upload "$TAG" ClashViewer-win-x64.zip ClashViewer-win-x64.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Clash Viewer ${TAG#v}" --notes-file notes.md
+          else
+            gh release create "$TAG" ClashViewer-win-x64.zip ClashViewer-win-x64.zip.sha256 \
+              --repo "$GITHUB_REPOSITORY" --title "Clash Viewer ${TAG#v}" --notes-file notes.md --verify-tag
+          fi
