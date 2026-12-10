@@ -191,6 +191,8 @@ public sealed class ViewerApi : IDisposable
         public double[]? BoxMin { get; init; }
         public double[]? BoxMax { get; init; }
         public int? Clash { get; init; }
+        /// <summary>Several clashes shown together: all their items are highlighted.</summary>
+        public int[]? Clashes { get; init; }
         public int Budget { get; init; } = 1_500_000;
         public double MinSize { get; init; } = 0.003;
         public double[]? Origin { get; init; }
@@ -201,11 +203,13 @@ public sealed class ViewerApi : IDisposable
         if (q.Position is not { Length: 3 } || q.Direction is not { Length: 3 } || q.Up is not { Length: 3 })
             return ApiResponse.Error(400, "Camera missing.");
         if (d.Geometry == null) return ApiResponse.Error(409, "This file has no geometry to show.");
+        var shown = (q.Clashes ?? []).Append(q.Clash ?? -1)
+            .Select(id => byId.GetValueOrDefault(id)).OfType<ClashResult>().Distinct().ToList();
         int[]? i1 = null, i2 = null;
-        if (q.Clash is int cid && byId.TryGetValue(cid, out var res))
+        if (shown.Count > 0)
         {
-            i1 = new[] { res.Item1.Comp, res.Item1.Leaf }.Where(n => n >= 0).Distinct().ToArray();
-            i2 = new[] { res.Item2.Comp, res.Item2.Leaf }.Where(n => n >= 0).Distinct().ToArray();
+            i1 = shown.SelectMany(res => new[] { res.Item1.Comp, res.Item1.Leaf }).Where(n => n >= 0).Distinct().ToArray();
+            i2 = shown.SelectMany(res => new[] { res.Item2.Comp, res.Item2.Leaf }).Where(n => n >= 0).Distinct().ToArray();
         }
         // a newer request on the same channel (the same 3D view) makes this one pointless
         var cts = new CancellationTokenSource();
@@ -228,7 +232,8 @@ public sealed class ViewerApi : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return ApiResponse.Error(409, "Cancelled");
+            // not an error: a newer view was asked for. An empty answer tells the viewer to drop it.
+            return new ApiResponse(200, "application/octet-stream", []);
         }
         finally
         {
@@ -365,6 +370,7 @@ public sealed class ViewerApi : IDisposable
         groupStatus = r.Group?.CustomStatus ?? "",
         priority = ClashTable.Priority(r),
         distance = r.Distance,
+        point = r.Point.Select(v => Math.Round(v, 3)).ToArray(),
         found = r.Found,
         assignedTo = r.AssignedTo,
         approvedBy = r.ApprovedBy,

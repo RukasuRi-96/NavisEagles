@@ -35,6 +35,30 @@ export function parseScene(buf) {
 }
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+
+// round sprites for clash points, drawn once
+let disc = null;
+let ring = null;
+function spriteTexture(draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function discTexture() {
+  return disc ||= spriteTexture((g) => {
+    g.beginPath(); g.arc(32, 32, 30, 0, 2 * Math.PI); g.fillStyle = '#1d2733'; g.fill();
+    g.beginPath(); g.arc(32, 32, 25, 0, 2 * Math.PI); g.fillStyle = '#ffffff'; g.fill();
+  });
+}
+function ringTexture() {
+  return ring ||= spriteTexture((g) => {
+    g.beginPath(); g.arc(32, 32, 27, 0, 2 * Math.PI); g.lineWidth = 8; g.strokeStyle = '#ffffff'; g.stroke();
+    g.beginPath(); g.arc(32, 32, 27, 0, 2 * Math.PI); g.lineWidth = 4; g.strokeStyle = '#1565c0'; g.stroke();
+  });
+}
 const Z = new THREE.Vector3(0, 0, 1);
 // Navisworks draws an orthographic view without cutting at the camera: things behind the saved
 // camera position show too. The camera is placed this far back along its direction instead.
@@ -71,7 +95,8 @@ export class Viewer3D {
     this.items = [];
     this.context = [];
     this.halfHeight = 5;    // orthographic view: half the height at zoom 1
-    this.listeners = { idle: [], moved: [], resize: [] };
+    this.listeners = { idle: [], moved: [], resize: [], render: [] };
+    this.markerList = [];
     if (interactive) {
       this.controls = new OrbitControls(this.camera, canvas);
       this.controls.screenSpacePanning = true;
@@ -127,6 +152,8 @@ export class Viewer3D {
     this.clip.length = 0;
     this.box = null;
     this.boxLines = null;
+    this.markerList = [];
+    this.markerDots = this.markerFocus = null;
     this.hasOrigin = false;
     this.info = null;
   }
@@ -231,7 +258,105 @@ export class Viewer3D {
     this.overlay.add(m);
   }
 
+  // ---------- clash points, when several clashes are shown together ----------
+
+  /** Mark clash points (model coordinates): list of { point, color }; focus: the index to ring. */
+  setMarkers(list, focus = -1) {
+    for (const o of [...this.overlay.children]) {
+      if (!o.userData.clashPoints) continue;
+      this.overlay.remove(o);
+      o.geometry.dispose();
+      o.material.dispose();
+    }
+    this.markerList = list;
+    this.markerDots = this.markerFocus = null;
+    if (list.length) {
+      const pos = new Float32Array(list.length * 3);
+      const col = new Float32Array(list.length * 3);
+      const c = new THREE.Color();
+      list.forEach((m, i) => {
+        const p = this.local(m.point);
+        pos[3 * i] = p.x; pos[3 * i + 1] = p.y; pos[3 * i + 2] = p.z;
+        c.set(m.color);
+        col[3 * i] = c.r; col[3 * i + 1] = c.g; col[3 * i + 2] = c.b;
+      });
+      // a white disc with a dark edge under each dot, so a dot shows on any colour
+      const under = this.points(pos, null, 17, discTexture(), 20);
+      under.material.color.set(0xffffff);
+      this.markerDots = this.points(pos, col, 11, discTexture(), 21);
+    }
+    this.setMarkerFocus(focus);
+  }
+
+  points(pos, col, size, map, order) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const m = new THREE.Points(g, new THREE.PointsMaterial({
+      size, sizeAttenuation: false, map, vertexColors: !!col, transparent: true, alphaTest: 0.2, depthTest: false, depthWrite: false,
+    }));
+    m.renderOrder = order;
+    m.frustumCulled = false;
+    m.userData.clashPoints = true;
+    this.overlay.add(m);
+    return m;
+  }
+
+  /** Ring one clash point (an index in the list given to setMarkers), or none with -1. */
+  setMarkerFocus(i) {
+    if (this.markerFocus) {
+      this.overlay.remove(this.markerFocus);
+      this.markerFocus.geometry.dispose();
+      this.markerFocus.material.dispose();
+      this.markerFocus = null;
+    }
+    const m = this.markerList[i];
+    if (m) {
+      const p = this.local(m.point);
+      this.markerFocus = this.points(new Float32Array([p.x, p.y, p.z]), null, 30, ringTexture(), 22);
+    }
+    this.render();
+  }
+
+  /** Where a model point is on the canvas, in CSS pixels; null when it is behind the camera. */
+  toScreen(point) {
+    const v = this.local(point).project(this.camera);
+    if (v.z < -1 || v.z > 1) return null;
+    return { x: (v.x + 1) / 2 * this.width, y: (1 - v.y) / 2 * this.height };
+  }
+
+  /** The clash point nearest to a spot on the canvas (CSS pixels), within a few pixels; -1 if none. */
+  pickMarker(x, y, radius = 12) {
+    let best = -1, bestD = radius * radius;
+    this.markerList.forEach((m, i) => {
+      const s = this.toScreen(m.point);
+      if (!s) return;
+      const d = (s.x - x) ** 2 + (s.y - y) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+
   // ---------- cameras ----------
+
+  /**
+   * A camera that sees all these model points, looking down at an angle, as a camera for setCamera.
+   * minRadius: the least area to show around them, in metres.
+   */
+  overviewCamera(points, minRadius = 4) {
+    const box = new THREE.Box3();
+    for (const p of points) box.expandByPoint(v3(p));
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(minRadius, box.getSize(new THREE.Vector3()).length() / 2 * 1.15);
+    const fov = Math.PI * 50 / 180;
+    const half = Math.min(fov / 2, Math.atan(Math.tan(fov / 2) * this.aspect));
+    const dir = new THREE.Vector3(-0.55, -0.75, -1).normalize();
+    const dist = radius / Math.sin(half);
+    return {
+      orthographic: false, fov, aspect: 0, fit: false, up: [0, 0, 1], direction: dir.toArray(), target: center.toArray(),
+      position: center.clone().addScaledVector(dir, -dist).toArray(),
+    };
+  }
 
   /**
    * Point the camera. cam: { orthographic, position, direction, up (model coordinates), fov (radians),
@@ -384,6 +509,7 @@ export class Viewer3D {
   render() {
     if (this.camera === this.ortho) this.fitDepth();
     this.renderer.render(this.scene, this.camera);
+    this.emit('render');
   }
 
   /** Render to a PNG data URL (for reports). */

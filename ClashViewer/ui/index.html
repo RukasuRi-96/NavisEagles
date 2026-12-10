@@ -147,10 +147,12 @@
                 <option value="8">8 m around</option>
               </select>
             </label>
-            <label class="tool check" title="See through the rest of the model"><input type="checkbox" id="ghostContext"> See-through</label>
+            <label class="tool check" title="See through the rest of the model (kept separately for one clash and for several shown together)"><input type="checkbox" id="ghostContext"> See-through</label>
             <label class="tool check" title="Show the two items in red and green; untick to see their own colours"><input type="checkbox" id="highlightItems" checked> Red / green</label>
           </div>
-          <div class="legend" id="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2</div>
+          <div class="marker-labels" id="markerLabels" aria-hidden="true"></div>
+          <div class="marker-tip" id="markerTip" hidden></div>
+          <div class="legend" id="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2<span id="legendDots" hidden><span class="sw dots"></span>Clash points</span></div>
           <div class="viewer-status" id="viewerStatus"></div>
           <div class="viewer-msg" id="viewerMsg" hidden></div>
           <div class="viewer-busy" id="viewerBusy" hidden><div class="spinner"></div></div>
@@ -199,12 +201,13 @@
     <h3>Moving around the 3D view</h3>
     <ul>
       <li><b>Left drag</b>: orbit · <b>Right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom</li>
-      <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items · <b>B</b>: section box on or off</li>
+      <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items (or to all the clashes shown together) · <b>B</b>: section box on or off</li>
       <li>The Navisworks view loads the largest objects first; smaller ones appear when you stop moving or zoom in.</li>
     </ul>
     <h3>Clash list</h3>
     <ul>
       <li><b>↑ / ↓</b>: previous or next clash · click a column heading to sort</li>
+      <li><b>See several clashes together:</b> click a heading of the list (for example a clash group) to see all its clashes in one 3D view. <b>Ctrl + click</b> adds or removes a clash, <b>Shift + click</b> takes a range, and <b>Ctrl + A</b> or <i>Show all in 3D</i> under the list takes every clash the list shows. Each clash point is a dot coloured by its status: click a dot to pick that clash out, double-click it (or press <b>Enter</b>) to open it on its own, and <b>Esc</b> goes back to one clash. Click the arrow of a heading to fold it.</li>
       <li>Filter by status, <i>Assigned to</i>, model file, level or priority. <i>Group by</i> <i>Model file</i> lists each clash under both its files, whether Item 1 or Item 2, in the Element ID order of that file's elements; that file's element is shaded green.</li>
       <li>Drag the edge of a column heading to change its width; double-click the edge for the usual width.</li>
       <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>

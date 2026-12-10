@@ -37,6 +37,13 @@ const state = {
   shownAll: [],
   selectedId: null,
   selectedPos: null,   // which row of the list is selected: grouped by model file, a clash is listed under both its files
+  byId: new Map(),     // the listed clashes by id
+  // several clashes shown together in the 3D view (selectedId is the one picked out among them)
+  picked: [],
+  pickedSet: new Set(),
+  pickLabel: '',       // what they are, e.g. "Clash group: Duct"
+  anchorPos: null,     // the row Shift+click picks from
+  groupIds: new Map(), // the clashes under each heading of the list
   statusOn: new Set(STATUSES),
   filters: { assigned: '', file: '', level: '', priority: '' },
   // 0.2.1 and earlier grouped by the Item 1 or the Item 2 file; both are now one "Model file" grouping
@@ -52,6 +59,8 @@ const state = {
   viewMode: store.get('viewMode', 'clash'),
   current: null,
   pivotSet: false,
+  // see-through, for one clash and for several shown together (where the items are often inside the building)
+  ghost: { one: false, many: true },
 };
 
 let viewer = null;
@@ -128,8 +137,10 @@ function setScreen(name) {
   } else {
     views.hide();
     viewer?.resize();
-    if (state.viewMode === 'navis' && state.current) showNavisworksView();
+    if (isMulti()) showMulti();
+    else if (state.viewMode === 'navis' && state.current) showNavisworksView();
   }
+  renderLabels();
 }
 
 async function pollStatus() {
@@ -178,6 +189,7 @@ async function loadDoc() {
   const doc = await api.getJson('/api/doc');
   state.doc = doc;
   state.details.clear();
+  resetPick();
   state.selectedId = null;
   state.selectedPos = null;
   state.current = null;
@@ -313,6 +325,8 @@ async function selectTest(i) {
     $('testMeta').textContent = `${sel(t.selectionA, 'Selection A')}  vs  ${sel(t.selectionB, 'Selection B')} · tolerance ${mm(t.tolerance)} · last run ${date(t.lastRun) || 'unknown'}`;
     state.results = await api.getJson(`/api/tests/${i}/results`);
   }
+  state.byId = new Map(state.results.map((r) => [r.id, r]));
+  resetPick();
   state.collapsed.clear();
   renderChips();
   renderFilters();
@@ -497,6 +511,7 @@ function renderTable() {
     order.sort((a, b) => (grouping.order ? grouping.order(groups.get(a).name, groups.get(b).name) : naturalCompare(groups.get(a).name, groups.get(b).name)));
   }
   const visible = [];
+  state.groupIds = new Map();
   const all = new Set();   // each clash once, in list order, even when it is listed under both its files
   const byFile = !!grouping.labels;
   // the element of the file a row is listed under, or of the file chosen in the filter, is marked in the row
@@ -507,6 +522,7 @@ function renderTable() {
       const open = g.list.filter((r) => r.status === 'New' || r.status === 'Active').length;
       const clashGroup = state.groupBy === 'group';
       visible.push({ kind: 'group', name: g.name, count: g.list.length, open, status: clashGroup ? g.list[0].groupStatus : '', priority: clashGroup ? g.list[0].priority : '' });
+      state.groupIds.set(g.name, [...new Set(g.list.map((r) => r.id))]);
     }
     for (const r of g.list) {
       all.add(r.id);
@@ -550,14 +566,17 @@ function renderTable() {
   $('resultsBody').innerHTML = visible.map((v) => {
     if (v.kind === 'group') {
       const closed = state.collapsed.has(v.name);
-      return `<tr class="group" data-group="${esc(v.name)}"><td colspan="${cols.length}"><span class="caret">${closed ? '▸' : '▾'}</span>${esc(v.name)}${v.priority ? ` <span class="priority p-${esc(v.priority)}">${esc(v.priority)}</span>` : ''}${v.status ? ` <span class="custom-status">${esc(v.status)}</span>` : ''} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
+      const tip = v.count > 1 ? `Click to see all ${v.count} clashes of this heading together in the 3D view. The arrow folds the heading.` : 'The arrow folds the heading.';
+      return `<tr class="group" data-group="${esc(v.name)}" title="${tip}"><td colspan="${cols.length}"><span class="caret" title="${closed ? 'Unfold' : 'Fold'}">${closed ? '▸' : '▾'}</span>${esc(v.name)}${v.priority ? ` <span class="priority p-${esc(v.priority)}">${esc(v.priority)}</span>` : ''}${v.status ? ` <span class="custom-status">${esc(v.status)}</span>` : ''} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
     }
     const r = v.r;
-    return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}" data-id="${r.id}" data-pos="${pos++}">${cols.map((c) => CELLS[c.key](r, v.file)).join('')}</tr>`;
+    return `<tr class="row${r.id === state.selectedId ? ' selected' : ''}${state.pickedSet.has(r.id) ? ' picked' : ''}" data-id="${r.id}" data-pos="${pos++}">${cols.map((c) => CELLS[c.key](r, v.file)).join('')}</tr>`;
   }).join('');
   $('noResults').hidden = rows.length > 0;
   const hidden = state.results.length - rows.length;
-  $('resultsFoot').textContent = `${rows.length} of ${state.results.length} clashes shown${hidden ? ` (${hidden} hidden by filters)` : ''}`;
+  const n = state.shownAll.length;
+  $('resultsFoot').innerHTML = `<span>${rows.length} of ${state.results.length} clashes shown${hidden ? ` (${hidden} hidden by filters)` : ''}</span>`
+    + (n > 1 ? `<button class="link-btn" id="btnShowAll" title="See where all ${n} clashes are, together in the 3D view (Ctrl+A)">Show all ${n} in 3D</button>` : '');
   $('btnClearFilters').hidden = !filtersActive();
 }
 
@@ -636,6 +655,7 @@ function clearFilters() {
 }
 
 function clearSelection() {
+  resetPick();
   state.selectedId = null;
   state.selectedPos = null;
   state.current = null;
@@ -650,13 +670,18 @@ function clearSelection() {
 function initViewer() {
   viewer = new Viewer3D($('canvas3d'));
   navLoader = new ViewLoader(viewer, 'clash', () => {
+    if (isMulti()) {
+      const box = multiBox();
+      return { clashes: state.picked, boxMin: box?.min, boxMax: box?.max };
+    }
     const d = state.current;
     if (!d) return {};
     const box = sectionBox(d);
     return { clash: d.summary.id, boxMin: box?.min, boxMax: box?.max };
   });
   navLoader.onScene = (scene, full) => {
-    $('viewerStatus').textContent = sceneStatus(scene.info);
+    const n = isMulti() ? `${state.picked.length} clashes together · ` : '';
+    $('viewerStatus').textContent = n + sceneStatus(scene.info);
     if (full && !state.pivotSet && !state.current?.viewpoint && scene.info.focus > 0) { viewer.setPivotDistance(scene.info.focus); state.pivotSet = true; }
   };
   navLoader.onBusy = (b) => { $('viewerBusy').hidden = !b; };
@@ -664,6 +689,8 @@ function initViewer() {
   applyViewOptions();
   views = new ViewsScreen({ toast });
   updateModeButtons();
+  viewer.on('render', renderLabels);
+  bindMarkerPicking();
 }
 
 function sectionBox(d) {
@@ -676,7 +703,9 @@ function sectionBox(d) {
 
 function applyViewOptions() {
   const navis = state.viewMode === 'navis';
-  viewer.setOptions({ ghost: $('ghostContext').checked, highlight: $('highlightItems').checked, colours: navis });
+  const ghost = state.ghost[isMulti() ? 'many' : 'one'];
+  $('ghostContext').checked = ghost;
+  viewer.setOptions({ ghost, highlight: $('highlightItems').checked, colours: navis });
   $('legend').hidden = !$('highlightItems').checked;
 }
 
@@ -684,8 +713,12 @@ function updateModeButtons() {
   const navis = state.viewMode === 'navis';
   $('btnClashView').setAttribute('aria-pressed', String(!navis));
   $('btnSavedView').setAttribute('aria-pressed', String(navis));
-  $('aroundTool').hidden = navis;
-  $('boxTool').hidden = !navis;
+  const multi = isMulti();
+  $('aroundTool').hidden = navis || multi;
+  $('boxTool').hidden = !navis && !multi;
+  $('btnFit').textContent = multi ? 'Fit all' : 'Fit items';
+  $('btnFit').title = multi ? 'Zoom to all the clashes shown (F)' : 'Zoom to the two items (F)';
+  $('legendDots').hidden = !multi;
   $('viewerStatus').textContent = '';
 }
 
@@ -697,10 +730,12 @@ function setViewMode(mode) {
     applyViewOptions();
   }
   // pressing the button again also goes back to its starting camera
-  if (state.current) (mode === 'navis' ? showNavisworksView : showClashScene)();
+  if (isMulti()) showMulti();
+  else if (state.current) (mode === 'navis' ? showNavisworksView : showClashScene)();
 }
 
 async function selectResult(id, scroll = true, pos = null) {
+  resetPick();
   state.selectedId = id;
   state.selectedPos = pos;
   let scrolled = false;
@@ -797,6 +832,11 @@ function withoutReload(fn) {
 }
 
 function fitItems() {
+  if (isMulti()) {
+    withoutReload(() => viewer.setCamera(viewer.overviewCamera(pickedRows().map((r) => r.point))));
+    navLoader.load({ quick: false });
+    return;
+  }
   if (!state.current) return;
   const box = viewer.itemsBox();
   if (box.isEmpty()) {
@@ -804,6 +844,214 @@ function fitItems() {
     box.setFromCenterAndSize(p, p.clone().set(2, 2, 2));
   }
   viewer.fitBox(box);
+}
+
+// ---------- several clashes shown together ----------
+
+const STATUS_COLORS = { New: '#d32f2f', Active: '#ef6c00', Reviewed: '#1976d2', Approved: '#2e7d32', Resolved: '#7b8a99' };
+const MAX_LABELS = 60;   // more clashes than this: only the one picked out is named in the 3D view
+const isMulti = () => state.picked.length > 1;
+const pickedRows = () => state.picked.map((id) => state.byId.get(id)).filter(Boolean);
+
+/** Clash ids in the order the list shows them. */
+function listOrder(ids) {
+  const at = new Map();
+  state.visible.forEach((v, i) => { if (v.kind === 'result' && !at.has(v.r.id)) at.set(v.r.id, i); });
+  return [...ids].sort((a, b) => (at.get(a) ?? 1e9) - (at.get(b) ?? 1e9));
+}
+
+function resetPick() {
+  if (!state.picked.length) return;
+  state.picked = [];
+  state.pickedSet = new Set();
+  state.pickLabel = '';
+  for (const tr of document.querySelectorAll('#resultsBody tr.picked')) tr.classList.remove('picked');
+  $('details').classList.remove('multi');
+  hideTip();
+  renderLabels();
+  updateModeButtons();
+  applyViewOptions();
+}
+
+/** Show these clashes together in the 3D view, with one of them picked out. */
+function pickClashes(ids, { focus = null, label = '' } = {}) {
+  ids = [...new Set(ids)].filter((id) => state.byId.has(id));
+  if (ids.length < 2) {
+    if (ids.length) selectResult(ids[0], true);
+    return;
+  }
+  ++selectResult.token;
+  state.picked = ids;
+  state.pickedSet = new Set(ids);
+  state.pickLabel = label;
+  state.selectedId = ids.includes(focus) ? focus : ids[0];
+  state.selectedPos = null;
+  state.current = null;
+  markRows(true);
+  $('details').classList.add('multi');
+  renderMultiDetails();
+  updateModeButtons();
+  applyViewOptions();
+  if (state.screen === 'clashes') showMulti();
+}
+
+function pickAllShown() {
+  if (state.shownAll.length < 2) return;
+  state.anchorPos = null;
+  const filtered = filtersActive() || state.search.trim();
+  pickClashes(state.shownAll, { focus: state.selectedId, label: filtered ? 'all clashes the list shows' : 'all clashes in the list' });
+}
+
+function openAlone(id) {
+  if (id == null) return;
+  const rows = state.visible.filter((v) => v.kind === 'result');
+  const pos = rows.findIndex((v) => v.r.id === id);
+  state.anchorPos = pos >= 0 ? pos : null;
+  selectResult(id, true, pos >= 0 ? pos : null);
+}
+
+function markRows(scroll) {
+  let scrolled = false;
+  for (const tr of document.querySelectorAll('#resultsBody tr.row')) {
+    const id = Number(tr.dataset.id);
+    const on = id === state.selectedId;
+    tr.classList.toggle('selected', on);
+    tr.classList.toggle('picked', state.pickedSet.has(id));
+    if (on && scroll && !scrolled) { tr.scrollIntoView({ block: 'nearest' }); scrolled = true; }
+  }
+}
+
+/** Pick out one of the clashes shown together: ringed in the 3D view, marked in both lists. */
+function focusPicked(id, scroll = true) {
+  if (!state.pickedSet.has(id)) return;
+  state.selectedId = id;
+  markRows(scroll);
+  for (const li of document.querySelectorAll('#multiList li')) {
+    const on = Number(li.dataset.id) === id;
+    li.classList.toggle('focus', on);
+    if (on && scroll) li.scrollIntoView({ block: 'nearest' });
+  }
+  viewer.setMarkerFocus(state.picked.indexOf(id));
+}
+
+/** A box around all the clashes shown, the size the Section box tool asks for; null when it is off. */
+function multiBox() {
+  const m = Number($('sectionBox').value);
+  if (!(m > 0)) return null;
+  const pts = pickedRows().map((r) => r.point);
+  return {
+    min: [0, 1, 2].map((k) => pts.reduce((a, p) => Math.min(a, p[k]), Infinity) - m),
+    max: [0, 1, 2].map((k) => pts.reduce((a, p) => Math.max(a, p[k]), -Infinity) + m),
+  };
+}
+
+/** The 3D view of several clashes: the model in view, all their items, and a dot at each clash point. */
+async function showMulti() {
+  ++showClashScene.token;
+  $('viewerMsg').hidden = true;
+  if (!state.doc.hasGeometry) { noGeometry(); return; }
+  navLoader.stop();
+  viewer.clear();
+  const rows = pickedRows();
+  viewer.setCamera(viewer.overviewCamera(rows.map((r) => r.point)));
+  viewer.setSections([], multiBox());
+  viewer.setMarkers(rows.map((r) => ({ point: r.point, color: STATUS_COLORS[r.status] || '#ffd600' })), state.picked.indexOf(state.selectedId));
+  state.pivotSet = true;   // orbit around the middle of the clashes
+  await navLoader.start();
+}
+
+function renderMultiDetails() {
+  const rows = pickedRows();
+  const counts = STATUSES.map((s) => [s, rows.filter((r) => r.status === s).length]).filter(([, n]) => n);
+  $('tabBody').innerHTML = `<div class="multi-head">
+      <div class="multi-title"><b>${rows.length} clashes shown together</b>${state.pickLabel ? ` <span class="muted">· ${esc(state.pickLabel)}</span>` : ''}
+        <button class="btn small-btn" id="btnBackToOne" title="Show only the clash picked out (Esc)">Back to one clash</button></div>
+      <div class="multi-counts">${counts.map(([s, n]) => `<span class="status"><span class="dot s-${s}"></span>${s} ${n}</span>`).join('')}</div>
+      <div class="muted small">Each dot in the 3D view is a clash point, coloured by its status. Click a dot or a clash below to pick it out (↑ / ↓ step through them); double-click, or press Enter, to open it on its own.</div>
+    </div>
+    <ol class="multi-list" id="multiList">${rows.map((r) => `<li data-id="${r.id}"${r.id === state.selectedId ? ' class="focus"' : ''}>
+      <span class="dot s-${r.status}" title="${r.status}"></span><b>${esc(r.name)}</b><span class="num">${mm(r.distance)}</span>
+      <span class="ml-items" title="${esc(`${r.item1.label}\n${r.item2.label}`)}">${esc(itemShort(r.item1))} ↔ ${esc(itemShort(r.item2))}</span>
+      <span class="ml-where muted">${esc([r.group, multiTest() ? testLabel(r) : ''].filter(Boolean).join(' · '))}</span></li>`).join('')}</ol>`;
+}
+
+/** Name the clash points in the 3D view: all of them when there are few, else the one picked out. */
+function renderLabels() {
+  const el = $('markerLabels');
+  const list = viewer?.markerList || [];
+  const fi = state.picked.indexOf(state.selectedId);
+  const show = !isMulti() || state.screen !== 'clashes' || !list.length ? []
+    : list.length <= MAX_LABELS ? list.map((_, i) => i) : fi >= 0 ? [fi] : [];
+  const key = show.join(',');
+  if (el.dataset.key !== key) {
+    const rows = pickedRows();
+    el.innerHTML = show.map((i) => `<span class="mlabel" data-i="${i}">${esc(rows[i]?.name ?? '')}</span>`).join('');
+    el.dataset.key = key;
+  }
+  // place the picked-out clash's name first, then the others where they do not cover one already placed
+  const labels = [...el.children].sort((a, b) => (Number(b.dataset.i) === fi) - (Number(a.dataset.i) === fi));
+  const placed = [];
+  for (const s of labels) {
+    const i = Number(s.dataset.i);
+    const p = list[i] && viewer.toScreen(list[i].point);
+    s.classList.toggle('focus', i === fi);
+    if (p) {
+      const w = Number(s.dataset.w) || (s.dataset.w = s.offsetWidth || 50);
+      const r = { x: Math.round(p.x + 10), y: Math.round(p.y - 9), w: Number(w), h: 16 };
+      const clear = !placed.some((q) => r.x < q.x + q.w + 2 && q.x < r.x + r.w + 2 && r.y < q.y + q.h && q.y < r.y + r.h);
+      s.hidden = !clear;
+      if (clear) {
+        placed.push(r);
+        s.style.transform = `translate(${r.x}px, ${r.y}px)`;
+      }
+    } else s.hidden = true;
+  }
+}
+
+function hideTip() { $('markerTip').hidden = true; }
+
+/** Clicking a dot picks that clash out; double-clicking opens it on its own; hovering names it. */
+function bindMarkerPicking() {
+  const canvas = $('canvas3d');
+  let down = null;
+  let frame = 0;
+  const at = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return viewer.pickMarker(e.clientX - r.left, e.clientY - r.top);
+  };
+  canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; hideTip(); });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!down || !isMulti()) return;
+    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
+    down = null;
+    if (moved) return;
+    const i = at(e);
+    if (i >= 0) focusPicked(state.picked[i]);
+  });
+  canvas.addEventListener('dblclick', (e) => {
+    if (!isMulti()) return;
+    const i = at(e);
+    if (i >= 0) openAlone(state.picked[i]);
+  });
+  canvas.addEventListener('pointerleave', hideTip);
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.buttons || !isMulti()) return;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const i = at(e);
+      const r = i >= 0 ? state.byId.get(state.picked[i]) : null;
+      canvas.style.cursor = r ? 'pointer' : '';
+      const tip = $('markerTip');
+      if (!r) { tip.hidden = true; return; }
+      tip.innerHTML = `<b>${esc(r.name)}</b> <span class="status"><span class="dot s-${r.status}"></span>${r.status}</span> ${mm(r.distance)}
+        <div>${esc(itemShort(r.item1))} ↔ ${esc(itemShort(r.item2))}</div>
+        <div class="muted">${esc([r.group, testLabel(r)].filter(Boolean).join(' · '))}</div>`;
+      const box = canvas.getBoundingClientRect();
+      tip.style.left = `${Math.min(e.clientX - box.left + 14, box.width - 260)}px`;
+      tip.style.top = `${e.clientY - box.top + 14}px`;
+      tip.hidden = false;
+    });
+  });
 }
 
 // ---------- details of one clash ----------
@@ -885,6 +1133,11 @@ function propsHtml(cats, filter) {
 }
 
 function move(delta) {
+  if (isMulti()) {
+    const i = state.picked.indexOf(state.selectedId);
+    focusPicked(state.picked[Math.min(state.picked.length - 1, Math.max(0, i + delta))]);
+    return;
+  }
   const rows = state.visible.filter((v) => v.kind === 'result');
   if (!rows.length) return;
   // a clash can be listed twice (under both its files): carry on from the row that was picked
@@ -926,7 +1179,7 @@ async function renderPictures(ids) {
   holder.appendChild(canvas);
   document.body.appendChild(holder);
   const off = new Viewer3D(canvas, { interactive: false });
-  off.setOptions({ ghost: $('ghostContext').checked });
+  off.setOptions({ ghost: state.ghost.one });
   const shots = {};
   let cancelled = false;
   const onKey = (e) => { if (e.key === 'Escape') cancelled = true; };
@@ -998,12 +1251,39 @@ function bind() {
     const g = e.target.closest('tr.group');
     if (g) {
       const name = g.dataset.group;
-      if (state.collapsed.has(name)) state.collapsed.delete(name); else state.collapsed.add(name);
-      renderTable();
+      const ids = state.groupIds.get(name) || [];
+      if (e.target.closest('.caret') || ids.length < 2) {
+        if (state.collapsed.has(name)) state.collapsed.delete(name); else state.collapsed.add(name);
+        renderTable();
+      } else {
+        state.anchorPos = null;
+        pickClashes(ids, { label: `${$('groupBy').selectedOptions[0].textContent}: ${name}` });
+      }
       return;
     }
     const tr = e.target.closest('tr.row');
-    if (tr) selectResult(Number(tr.dataset.id), false, Number(tr.dataset.pos));
+    if (!tr) return;
+    const id = Number(tr.dataset.id), pos = Number(tr.dataset.pos);
+    if (e.ctrlKey || e.metaKey) {
+      // add to or take out of the clashes shown together
+      const now = isMulti() ? state.picked : state.selectedId != null ? [state.selectedId] : [];
+      const next = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
+      state.anchorPos = pos;
+      pickClashes(listOrder(next), { focus: now.includes(id) ? null : id });
+    } else if (e.shiftKey && state.selectedId != null) {
+      const rows = state.visible.filter((v) => v.kind === 'result');
+      const from = state.anchorPos ?? (rows[state.selectedPos]?.r.id === state.selectedId ? state.selectedPos : rows.findIndex((v) => v.r.id === state.selectedId));
+      const [a, b] = from < pos ? [from, pos] : [pos, from];
+      pickClashes(rows.slice(Math.max(0, a), b + 1).map((v) => v.r.id), { focus: id });
+    } else {
+      state.anchorPos = pos;
+      selectResult(id, false, pos);
+    }
+  };
+  // Shift+click picks clashes, it does not select text
+  $('resultsBody').onmousedown = (e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) e.preventDefault(); };
+  $('resultsFoot').onclick = (e) => {
+    if (e.target.closest('#btnShowAll')) pickAllShown();
   };
   bindColumnResize();
   $('resultsHead').onclick = (e) => {
@@ -1034,16 +1314,32 @@ function bind() {
   $('tabBody').onclick = (e) => {
     const b = e.target.closest('button.copy');
     if (b) copy(b.dataset.copy, b.dataset.what);
+    const li = e.target.closest('#multiList li');
+    if (li) focusPicked(Number(li.dataset.id));
+    if (e.target.closest('#btnBackToOne')) openAlone(state.selectedId);
+  };
+  $('tabBody').ondblclick = (e) => {
+    const li = e.target.closest('#multiList li');
+    if (li) openAlone(Number(li.dataset.id));
   };
   $('btnClashView').onclick = () => setViewMode('clash');
   $('btnSavedView').onclick = () => setViewMode('navis');
   $('btnFit').onclick = fitItems;
-  $('ghostContext').onchange = applyViewOptions;
+  $('ghostContext').onchange = () => {
+    state.ghost[isMulti() ? 'many' : 'one'] = $('ghostContext').checked;
+    applyViewOptions();
+  };
   $('highlightItems').onchange = applyViewOptions;
   $('contextMargin').onchange = () => { if (state.current && state.viewMode === 'clash') showClashScene(); };
   $('sectionBox').value = store.get('sectionBox', '0');
   $('sectionBox').onchange = () => {
     store.set('sectionBox', $('sectionBox').value);
+    if (isMulti()) {
+      const box = multiBox();
+      viewer.setSections([], box);
+      if (box) viewer.fitModelBox(box); else navLoader.load({ quick: false });
+      return;
+    }
     if (!state.current || state.viewMode !== 'navis') return;
     const box = sectionBox(state.current);
     viewer.setSections([], box);
@@ -1063,16 +1359,23 @@ function bind() {
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest('input[type=search], input[type=text], select, textarea');
-    if (e.key === 'Escape') closeMenus();
+    if (e.key === 'Escape' && document.querySelector('.menu-list:not([hidden])')) { closeMenus(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('btnOpen').click(); return; }
     if (e.key === 'F1') { e.preventDefault(); $('helpDialog').showModal(); return; }
-    if (typing || !state.doc || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (typing || !state.doc || document.querySelector('dialog[open]')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && state.screen === 'clashes') { e.preventDefault(); pickAllShown(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (state.screen === 'clashes' && isMulti() && (e.key === 'Enter' || e.key === 'Escape') && !document.querySelector('.menu-list:not([hidden])')) {
+      e.preventDefault();
+      openAlone(state.selectedId);
+      return;
+    }
     if (state.screen === 'views') { views.key(e); return; }
     const k = e.key.toLowerCase();
     if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } else if (k === 'c') setViewMode('clash');
     else if (k === 'v') setViewMode('navis');
     else if (k === 'f') fitItems();
-    else if (k === 'b' && state.viewMode === 'navis') {
+    else if (k === 'b' && (state.viewMode === 'navis' || isMulti())) {
       const sel = $('sectionBox');
       sel.value = sel.value === '0' ? '3' : '0';
       sel.dispatchEvent(new Event('change'));

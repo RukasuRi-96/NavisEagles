@@ -132,20 +132,28 @@ jobs:
 
       - name: Zip, checksum and release notes
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          # When no release has been published yet, the notes start after this version: the last one
+          # handed out by hand from a build, before releases were published.
+          NOTES_SINCE: 0.2.1
         run: |
           set -euo pipefail
           test -f package/ClashViewer.exe
           (cd package && zip -qr -X ../ClashViewer-win-x64.zip .)
           sha256sum ClashViewer-win-x64.zip > ClashViewer-win-x64.zip.sha256
           cat ClashViewer-win-x64.zip.sha256
-          # the section of CHANGELOG.md under "## 0.2.0" (or "## [0.2.0]"), up to the next "## "
+          # The Update window shows the notes of published releases only, so a version that was never
+          # published has its notes carried in the next release: the section of CHANGELOG.md for this
+          # version (under "## 0.2.0" or "## [0.2.0]"), then those of any versions since the newest
+          # release published before it.
           v="${TAG#v}"
-          awk -v v="$v" '
-            /^## / { on = ($0 ~ "^## \\[?" v "\\]?([ -]|$)"); if (on) { found = 1; next } }
-            on { print }
-            END { if (!found) exit 1 }
-          ' ClashViewer/CHANGELOG.md > notes.md || { echo "CHANGELOG.md has no section for $v"; exit 1; }
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 200 \
+            --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG" | sed 's/^v//' | sort -V | tail -n 1 || true)
+          last="${last:-$NOTES_SINCE}"
+          echo "Notes for $v, with any versions after $last"
+          awk -f .github/release-notes.awk -v v="$v" -v last="$last" ClashViewer/CHANGELOG.md > notes.md \
+            || { echo "CHANGELOG.md has no section for $v"; exit 1; }
           cat notes.md
 
       - name: Publish the release

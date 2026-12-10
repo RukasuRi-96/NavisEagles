@@ -33,15 +33,17 @@ export class ViewLoader {
     this.onBusy?.(true);
     try {
       for (const budget of quick ? [QUICK, FULL] : [FULL]) {
-        const scene = parseScene(await postBuffer('/api/scene', { ...base, budget }));
-        if (token !== this.token) return;
+        const buf = await postBuffer('/api/scene', { ...base, budget });
+        // an empty answer: a newer request for this view replaced this one
+        if (token !== this.token || !buf.byteLength) return;
+        const scene = parseScene(buf);
         this.viewer.setScene(scene);
         this.onScene?.(scene, budget === FULL);
         // done when everything in view fitted in the first pass
         if (scene.info.triangles < budget * 0.9) break;
       }
     } catch (e) {
-      if (token === this.token && e.message !== 'Cancelled') this.onError?.(e);
+      if (token === this.token) this.onError?.(e);
     } finally {
       if (token === this.token) this.onBusy?.(false);
     }

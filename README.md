@@ -13,7 +13,7 @@ It is meant for engineers who receive clash-checked NWDs from consultants and ne
 |---|---|
 | **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). Tests kept in folders (Navisworks 2027) are listed in their folders; click a folder to see all the clashes of its tests. |
 | **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Priority (High, Medium, Low, set on clash groups in Navisworks 2026 or later). Filter by status, assignee, model file, level and priority; search; sort; group by clash group, model file, assignee, level, priority, status or test; choose the columns and drag their edges to resize them. *All tests* lists every clash in the file together. |
-| **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours, with an optional section box around the clash. Orbit, pan, zoom and a see-through mode in both. |
+| **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours, with an optional section box around the clash. Orbit, pan, zoom and a see-through mode in both. **Several clashes together**: a whole clash group (or any heading of the list, or the clashes you pick) in one view, with a dot at each clash point. |
 | **Viewpoints** | The viewpoints and folders saved in the NWD, each with its section planes, markups (clouds, arrows, lines, text) and comments, drawn as Navisworks draws them. You can look around and go back to the saved view. |
 | **Item details** | The model file each item comes from, its path in the selection tree and all its properties. For Revit items, it shows the **Element ID**, category, family, type, level, workset and **IFC GUID**. |
 | **Reports** | Excel (a summary sheet and a clash sheet), HTML with pictures, BCF 2.1 for Revit and other BIM tools, and CSV. By default a report holds the clashes the list shows, in its order. |
@@ -36,6 +36,9 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
   Each clash is listed under both its files, whether Item 1 or Item 2, in that file's Element ID order, with that file's element shaded green: ready to work through in Revit.
   To work on one file only, choose it in the **Model file** filter.
   *Export* with *Only the clashes shown* ticked gives the same list in Excel.
+- To see where a set of clashes is, click a heading of the list, for example a clash group: all its clashes appear together in the 3D view, with a dot at each clash point, coloured by status.
+  **Ctrl + click** and **Shift + click** pick clashes by hand, and **Ctrl + A** (or *Show all in 3D*) takes every clash the list shows.
+  Click a dot to pick that clash out, double-click it or press **Enter** to open it on its own, and press **Esc** to go back to one clash.
 - *Columns* chooses what the list shows; the choice is remembered.
 - In the 3D view: left-drag to orbit, right-drag (or Shift + drag) to pan, and use the wheel to zoom.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
@@ -67,7 +70,7 @@ If the program's folder can't be changed with your Windows account (for example 
 
 - **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it can't save status changes or comments back into the NWD. Send your replies as Excel or BCF.
 - **NWD only.** NWC and NWF files don't contain clash results.
-- **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files, and so far it has been tested on one consultant NWD (December 2026).
+- **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files, and so far it has been tested on three consultant NWDs saved in Navisworks 2026 (December 2026).
   NWDs from other Navisworks versions may not open, or some values may be missing. If that happens, keep the file and report it.
 - Some shapes may show as plain boxes when their geometry can't be read. Lines (such as centrelines) aren't drawn.
 - Viewpoints: objects hidden in a viewpoint, and colour or transparency overrides saved with it, aren't applied yet. Section planes are; a viewpoint's own section *box* isn't read yet.
@@ -102,14 +105,16 @@ Each push that changes `ClashViewer/` runs the **Clash Viewer** workflow on a Wi
 3. Tag that commit and push the tag:
 
    ```bash
-   git tag v0.3.0
+   git tag v0.4.0
    ```
 
    ```bash
-   git push origin v0.3.0
+   git push origin v0.4.0
    ```
 
 The workflow then builds and tests that version and, if everything passes, publishes a GitHub release with `ClashViewer-win-x64.zip`, its `.sha256` checksum and the changelog section as notes.
+The notes also carry the sections of any versions that were never published (since the newest published release), so the Update window shows everything that changed.
+A release can also be made on GitHub's website (*Releases › Draft a new release*, with a new tag such as `v0.4.0`); the workflow then adds the package and the notes to it.
 Every Clash Viewer that checks for updates then offers it. Pre-releases and drafts are never offered.
 
 To build it yourself you need the .NET 10 SDK:

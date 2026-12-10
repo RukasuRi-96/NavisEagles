@@ -116,6 +116,7 @@ table.results td { padding: 5px 8px; border-bottom: 1px solid #edf0f3; white-spa
 .num { text-align: right !important; }
 tr.row { cursor: pointer; }
 tr.row:hover td { background: #f6f8fb; }
+tr.row.picked td { background: #f1f6fd; }
 tr.row.selected td { background: var(--accent-soft); }
 tr.row.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.group td { background: #f8f9fb; font-weight: 600; color: #405060; cursor: pointer; }
@@ -271,3 +272,30 @@ select.filter.active { border-color: var(--accent); background: var(--accent-sof
 @media (max-width: 1250px) {
   .views-workspace { grid-template-columns: 240px minmax(360px, 1fr) 250px; }
 }
+
+/* several clashes shown together */
+tr.group td .caret { cursor: pointer; padding-right: 4px; }
+tr.group:hover td { background: #eef3fa; }
+.results-foot { display: flex; align-items: center; gap: 10px; }
+.link-btn { margin-left: auto; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; padding: 0; }
+.link-btn:hover { text-decoration: underline; }
+.details.multi .tabs { display: none; }
+.multi-head { padding: 8px 12px 6px; border-bottom: 1px solid var(--line); display: grid; gap: 5px; }
+.multi-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.multi-title .btn { margin-left: auto; }
+.multi-counts { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.multi-list { list-style: none; margin: 0; padding: 0; }
+.multi-list li { display: grid; grid-template-columns: 14px 64px 62px minmax(0, 1fr); column-gap: 6px; align-items: baseline; padding: 4px 12px; border-bottom: 1px solid #eef1f4; cursor: pointer; font-size: 13px; }
+.multi-list li:hover { background: #f5f8fc; }
+.multi-list li.focus { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.multi-list li .num { text-align: right; color: var(--muted); }
+.multi-list .ml-items { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.multi-list .ml-where { grid-column: 2 / -1; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.marker-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.mlabel { position: absolute; left: 0; top: 0; font-size: 11px; line-height: 16px; padding: 0 4px; border-radius: 3px; background: rgba(255, 255, 255, .85); color: #1d2733; white-space: nowrap; }
+.mlabel.focus { background: var(--accent); color: #fff; font-weight: 600; z-index: 1; }
+.marker-tip { position: absolute; z-index: 5; max-width: 250px; pointer-events: none; font-size: 12px; background: #fff; border: 1px solid var(--line-strong); border-radius: 5px; padding: 5px 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+.marker-tip div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw.dots { margin-left: 10px; border-radius: 50%; background: conic-gradient(var(--new) 0 25%, var(--active) 0 50%, var(--reviewed) 0 75%, var(--approved) 0); box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px #1d2733; }
+#legendDots { display: inline-flex; align-items: center; gap: 5px; }
+#legendDots[hidden] { display: none; }

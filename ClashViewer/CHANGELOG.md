@@ -1,7 +1,17 @@
 # Changes to Clash Viewer
 
 Each section below is shown in the program's **Update** window, so keep it short and written for engineers.
-A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes.
+A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
+followed by the sections of any versions since the last published release.
+
+## 0.4.0
+
+### See several clashes together
+- Click a heading in the clash list (a clash group, a model file, a level…) to see all its clashes together in one 3D view. **Ctrl + click** adds or removes a clash, **Shift + click** takes a range, and **Ctrl + A** or *Show all in 3D* under the list takes every clash the list shows.
+- Each clash point is a dot coloured by its status, named when there are 60 or fewer. All their items are shown in red and green, and the rest of the model is see-through.
+- Hover a dot to see which clash it is; click it to pick that clash out (**↑ / ↓** step through them); double-click it, or press **Enter**, to open it on its own. **Esc** goes back to one clash.
+- The section box can cut the model to the area around all of them. The Navisworks view shows them in the model's own colours.
+- Click the arrow of a heading to fold it.
 
 ## 0.3.0
 
