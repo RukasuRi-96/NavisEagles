@@ -52,7 +52,10 @@ const state = {
   sort: { key: null, desc: false },
   colWidths: store.get('colWidths', {}),   // widths the user dragged, by column
   search: '',
-  collapsed: new Set(),
+  // headings of the list: folded when "Fold all" was used, unless unfolded one by one (and the other way round)
+  foldAll: store.get('foldAll', false),
+  flipped: new Set(),
+  groupsFirst: store.get('groupsFirst', true),   // grouped by clash group: the groups, then the clashes in none
   tab: 'clash',
   details: new Map(),
   loadToken: 0,
@@ -327,12 +330,13 @@ async function selectTest(i) {
   }
   state.byId = new Map(state.results.map((r) => [r.id, r]));
   resetPick();
-  state.collapsed.clear();
+  state.flipped.clear();
   renderChips();
   renderFilters();
   renderTable();
   const firstRow = state.visible.find((x) => x.kind === 'result');
-  if (firstRow) selectResult(firstRow.r.id, false, 0);
+  // with every heading folded, the first clash of the first heading
+  if (firstRow) selectResult(firstRow.r.id, false, 0); else if (state.shownAll.length) selectResult(state.shownAll[0], false);
   else clearSelection();
 }
 
@@ -454,6 +458,15 @@ function shownColumns() {
   return cols;
 }
 
+const isFolded = (name) => state.foldAll !== state.flipped.has(name);
+
+/** Sorting a column: blanks last either way, as in Excel. */
+function columnCompare(a, b, desc) {
+  const blank = (x) => x == null || x === '';
+  if (blank(a) || blank(b)) return blank(a) - blank(b);
+  return naturalCompare(a, b) * (desc ? -1 : 1);
+}
+
 function naturalCompare(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   if (typeof a === 'number') return -1;
@@ -489,7 +502,7 @@ function renderTable() {
   const grouping = GROUPS[state.groupBy] || GROUPS.group;
   if (state.sort.key) {
     const c = COLUMNS.find((x) => x.key === state.sort.key);
-    rows = rows.slice().sort((a, b) => naturalCompare(c.sort(a), c.sort(b)) * (state.sort.desc ? -1 : 1));
+    rows = rows.slice().sort((a, b) => columnCompare(c.sort(a), c.sort(b), state.sort.desc));
   }
   const groups = new Map();
   for (const r of rows) {
@@ -506,9 +519,12 @@ function renderTable() {
       g.list = g.list.map((r) => ({ r, k: key(r) })).sort((a, b) => compareKeys(a.k, b.k)).map((x) => x.r);
     }
   }
-  const order = [...groups.keys()];
+  let order = [...groups.keys()];
   if (state.groupBy !== 'group' && state.groupBy !== 'none') {
     order.sort((a, b) => (grouping.order ? grouping.order(groups.get(a).name, groups.get(b).name) : naturalCompare(groups.get(a).name, groups.get(b).name)));
+  } else if (state.groupBy === 'group' && state.groupsFirst) {
+    // the clash groups, then the clashes in no group (each in the order of the list)
+    order = [...order.filter((k) => groups.get(k).name != null), ...order.filter((k) => groups.get(k).name == null)];
   }
   const visible = [];
   state.groupIds = new Map();
@@ -526,7 +542,7 @@ function renderTable() {
     }
     for (const r of g.list) {
       all.add(r.id);
-      if (g.name == null || !state.collapsed.has(g.name)) visible.push({ kind: 'result', r, file: byFile ? g.name : filterFile });
+      if (g.name == null || !isFolded(g.name)) visible.push({ kind: 'result', r, file: byFile ? g.name : filterFile });
     }
   }
   state.visible = visible;
@@ -565,7 +581,7 @@ function renderTable() {
   let pos = 0;
   $('resultsBody').innerHTML = visible.map((v) => {
     if (v.kind === 'group') {
-      const closed = state.collapsed.has(v.name);
+      const closed = isFolded(v.name);
       const tip = v.count > 1 ? `Click to see all ${v.count} clashes of this heading together in the 3D view. The arrow folds the heading.` : 'The arrow folds the heading.';
       return `<tr class="group" data-group="${esc(v.name)}" title="${tip}"><td colspan="${cols.length}"><span class="caret" title="${closed ? 'Unfold' : 'Fold'}">${closed ? '▸' : '▾'}</span>${esc(v.name)}${v.priority ? ` <span class="priority p-${esc(v.priority)}">${esc(v.priority)}</span>` : ''}${v.status ? ` <span class="custom-status">${esc(v.status)}</span>` : ''} <span class="muted">(${v.count}${v.open && v.open !== v.count ? `, ${v.open} open` : ''})</span></td></tr>`;
     }
@@ -578,6 +594,19 @@ function renderTable() {
   $('resultsFoot').innerHTML = `<span>${rows.length} of ${state.results.length} clashes shown${hidden ? ` (${hidden} hidden by filters)` : ''}</span>`
     + (n > 1 ? `<button class="link-btn" id="btnShowAll" title="See where all ${n} clashes are, together in the 3D view (Ctrl+A)">Show all ${n} in 3D</button>` : '');
   $('btnClearFilters').hidden = !filtersActive();
+  renderFoldButton();
+}
+
+/** "Fold all" while any heading is open, "Unfold all" once they are all folded. */
+function renderFoldButton() {
+  const names = [...state.groupIds.keys()];
+  const b = $('btnFoldAll');
+  b.hidden = !names.length;
+  const fold = names.some((n) => !isFolded(n));
+  b.textContent = fold ? '▸ Fold all' : '▾ Unfold all';
+  b.title = fold ? 'Fold every heading, to see just the headings' : 'Unfold every heading';
+  b.dataset.fold = fold ? '1' : '';
+  $('groupsFirstLabel').hidden = state.groupBy !== 'group';
 }
 
 const colWidth = (c) => state.colWidths[c.key] || c.width;
@@ -1213,6 +1242,15 @@ function closeMenus() {
   }
 }
 
+/** A menu opens leftwards from its button, or rightwards when that would take it out of its panel. */
+function placeMenu(menu, list) {
+  list.style.left = ''; list.style.right = '';
+  let box = menu.parentElement;
+  while (box && box !== document.body && getComputedStyle(box).overflow === 'visible') box = box.parentElement;
+  const edge = box && box !== document.body ? box.getBoundingClientRect().left : 0;
+  if (list.getBoundingClientRect().left < edge + 4) { list.style.left = '0'; list.style.right = 'auto'; }
+}
+
 function bindMenu(menuId, onOpen) {
   const menu = $(menuId);
   const list = menu.querySelector('.menu-list');
@@ -1224,6 +1262,7 @@ function bindMenu(menuId, onOpen) {
     if (open) onOpen?.();
     list.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
+    if (open) placeMenu(menu, list);
   };
   list.addEventListener('click', (e) => e.stopPropagation());
 }
@@ -1242,18 +1281,30 @@ function bind() {
   $('groupBy').onchange = (e) => {
     state.groupBy = e.target.value;
     store.set('groupBy', state.groupBy);
-    state.collapsed.clear();
+    state.flipped.clear();
     state.sort = { key: null, desc: false };
     renderTable();
   };
   $('btnClearFilters').onclick = clearFilters;
+  $('btnFoldAll').onclick = () => {
+    state.foldAll = !!$('btnFoldAll').dataset.fold;
+    store.set('foldAll', state.foldAll);
+    state.flipped.clear();
+    renderTable();
+  };
+  $('groupsFirst').checked = state.groupsFirst;
+  $('groupsFirst').onchange = (e) => {
+    state.groupsFirst = e.target.checked;
+    store.set('groupsFirst', state.groupsFirst);
+    renderTable();
+  };
   $('resultsBody').onclick = (e) => {
     const g = e.target.closest('tr.group');
     if (g) {
       const name = g.dataset.group;
       const ids = state.groupIds.get(name) || [];
       if (e.target.closest('.caret') || ids.length < 2) {
-        if (state.collapsed.has(name)) state.collapsed.delete(name); else state.collapsed.add(name);
+        if (state.flipped.has(name)) state.flipped.delete(name); else state.flipped.add(name);
         renderTable();
       } else {
         state.anchorPos = null;

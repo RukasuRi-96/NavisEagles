@@ -72,6 +72,10 @@ const Z = new THREE.Vector3(0, 0, 1);
 // camera position show too. The camera is placed this far back along its direction instead.
 const ORTHO_BACK = 3000;
 const MAX_TILT = Math.asin(0.9995);   // how close to straight up or down turning goes
+const ZOOM_STEP = 0.8;        // one wheel notch: this much of the way to what is under the mouse is left
+const MIN_ZOOM_STEP = 0.05;   // metres: zooming keeps going (through a surface) however close it is
+const EMPTY_DEPTH = 2;        // metres: the pace of zooming where nothing is under the mouse
+const FLY_KEYS = { KeyW: 1, KeyS: 1, KeyA: 1, KeyD: 1, KeyQ: 1, KeyE: 1 };
 
 export class Viewer3D {
   constructor(canvas, { interactive = true } = {}) {
@@ -125,8 +129,9 @@ export class Viewer3D {
       canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
       this.controls.addEventListener('change', () => { this.render(); if (!this.applying) this.emit('moved'); });
       this.controls.addEventListener('end', () => this.idleSoon());
-      canvas.addEventListener('wheel', () => this.idleSoon(), { passive: true });
       this.bindTurning(canvas);
+      this.bindZoom(canvas);
+      this.bindFlying();
       new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
       this.resize();
     }
@@ -184,6 +189,7 @@ export class Viewer3D {
   }
 
   clearModel() {
+    this.modelSerial = (this.modelSerial || 0) + 1;   // what is under the mouse may have changed
     for (const o of [...this.model.children]) {
       this.model.remove(o);
       o.geometry?.dispose();
@@ -383,7 +389,7 @@ export class Viewer3D {
       if (!drag || pointers.size !== 1) return;
       if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) {
         drag.moved = true;
-        if (drag.turning) { drag.x = drag.x0; drag.y = drag.y0; this.showPivot(); }
+        if (drag.turning) { drag.x = drag.x0; drag.y = drag.y0; if (!this.flight) this.showPivot(); }
       }
       if (drag.turning && drag.moved) {
         const h = this.height;
@@ -405,7 +411,8 @@ export class Viewer3D {
   /** Turn the camera around the pivot: yaw about the vertical, pitch about the camera's own horizontal. */
   turn(yaw, pitch) {
     const cam = this.camera;
-    const pivot = this.pivot || this.controls.target;
+    // flying: look around from where the camera is
+    const pivot = this.flight ? cam.position.clone() : this.pivot || this.controls.target;
     const dir = cam.getWorldDirection(new THREE.Vector3());
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
     // pitching about the camera's horizontal raises or lowers the view by the same angle: stop just short of
@@ -440,6 +447,154 @@ export class Viewer3D {
     if (s && Math.hypot(s.x - x, s.y - y) < 14) { this.setPivot(this.clashPoint); return; }
     const hit = this.raycast(x, y);
     if (hit) this.setPivot(this.world(hit));
+  }
+
+  /**
+   * The wheel zooms towards the spot under the mouse (away from it, backwards). Each notch covers a fifth
+   * of the way to what is there, but never less than a few centimetres, so zooming keeps its pace however
+   * close the camera gets, and carries on through a surface. (The controls' own zoom slowed to a stop
+   * near the point they orbit around.)
+   */
+  bindZoom(canvas) {
+    canvas.addEventListener('wheel', (e) => {
+      if (!this.controls.enabled) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();   // instead of the controls' zoom (which still does two-finger pinching)
+      let dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+      if (!dy) return;
+      dy = Math.max(-300, Math.min(300, dy));
+      const r = canvas.getBoundingClientRect();
+      this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.pow(ZOOM_STEP, -dy / 100));
+      this.idleSoon();
+    }, { capture: true, passive: false });
+  }
+
+  /** Zoom by this factor (below 1: closer) about a spot on the canvas, in CSS pixels. */
+  zoomAt(x, y, scale) {
+    const cam = this.camera;
+    const ndc = new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1);
+    if (cam === this.ortho) {
+      // scale the view about the spot under the mouse, which stays where it is
+      const before = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(cam);
+      cam.zoom = Math.min(1e5, Math.max(1e-3, cam.zoom / scale));
+      cam.updateProjectionMatrix();
+      const shift = before.sub(new THREE.Vector3(ndc.x, ndc.y, 0).unproject(cam));
+      cam.position.add(shift);
+      this.controls.target.add(shift);
+    } else {
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, cam);
+      const d = ray.ray.direction;
+      const dir = cam.getWorldDirection(new THREE.Vector3());
+      const cos = Math.max(0.2, d.dot(dir));
+      const hit = this.zoomHit(x, y);
+      const depth = this.controls.target.clone().sub(cam.position).dot(dir);
+      // how far along the mouse's ray: to what is under it, or else (empty space) to the depth the view
+      // orbits at, but at least a couple of metres
+      const dist = hit ? hit.clone().sub(cam.position).dot(d) : Math.max(depth, EMPTY_DEPTH) / cos;
+      const move = scale < 1 ? Math.max(dist * (1 - scale), MIN_ZOOM_STEP) : -Math.max(dist * (scale - 1), MIN_ZOOM_STEP);
+      cam.position.addScaledVector(d, move);
+      // orbit and pan at the depth of what is under the mouse (panning keeps it under the mouse)
+      const ahead = hit ? hit.clone().sub(cam.position).dot(dir) : depth - move * d.dot(dir);
+      const at = hit ? Math.max(0.3, ahead > 0.05 ? ahead : 0.3) : Math.max(EMPTY_DEPTH, ahead);
+      this.controls.target.copy(cam.position).addScaledVector(dir, at);
+    }
+    this.controls.update();
+    this.zoomed = { pos: cam.position.clone(), quat: cam.quaternion.clone(), cam };
+    this.render();
+  }
+
+  /**
+   * What is under the mouse, for zooming (view coordinates; null for nothing). A run of wheel notches
+   * keeps the first one's point while only zooming has moved the camera and the model is the same: it
+   * stays under the mouse, and looking for it again in a large model takes time.
+   */
+  zoomHit(x, y) {
+    const c = this.zoomCache, z = this.zoomed, cam = this.camera;
+    const kept = c && z && z.cam === cam && c.serial === this.modelSerial && Math.abs(c.x - x) < 3 && Math.abs(c.y - y) < 3
+      && cam.position.distanceToSquared(z.pos) < 1e-12 && cam.quaternion.angleTo(z.quat) < 1e-9
+      && c.point && c.point.clone().sub(cam.position).dot(cam.getWorldDirection(new THREE.Vector3())) > MIN_ZOOM_STEP;
+    if (kept) return c.point;
+    const point = this.raycast(x, y);
+    this.zoomCache = { x, y, point, serial: this.modelSerial };
+    return point;
+  }
+
+  /**
+   * Fly with the keyboard (when not typing in a box): W / S forward and back, A / D sideways,
+   * Q / E down and up; Shift goes faster. The pace suits what is ahead. Dragging while flying looks around.
+   */
+  bindFlying() {
+    const keys = new Set();
+    this.flyKeys = keys;
+    const typing = (e) => e.target?.closest?.('input, select, textarea, [contenteditable]');
+    window.addEventListener('keydown', (e) => {
+      if (!FLY_KEYS[e.code]) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || typing(e) || document.querySelector('dialog[open]') || !this.shown()) return;
+      e.preventDefault();
+      this.fast = e.shiftKey;
+      if (keys.has(e.code)) return;
+      keys.add(e.code);
+      if (!this.flight) this.startFlight();
+    });
+    window.addEventListener('keyup', (e) => { keys.delete(e.code); this.fast = e.shiftKey; });
+    window.addEventListener('blur', () => keys.clear());
+  }
+
+  /** The canvas is on screen (the clash view and the Viewpoints view each have one). */
+  shown() { return this.canvas.isConnected && this.canvas.getClientRects().length > 0 && this.width > 0; }
+
+  startFlight() {
+    // the pace: about half the distance to what is straight ahead each second
+    const hit = this.raycast(this.width / 2, this.height / 2);
+    const cam = this.camera;
+    const dir = cam.getWorldDirection(new THREE.Vector3());
+    const ahead = hit ? hit.clone().sub(cam.position).dot(dir) : this.controls.target.clone().sub(cam.position).dot(dir);
+    const ortho = cam === this.ortho;
+    const size = ortho ? this.halfHeight / cam.zoom : Math.max(0.5, ahead);
+    this.flight = { speed: Math.min(40, Math.max(0.6, size * 0.6)), last: performance.now(), start: performance.now() };
+    this.pivot = null;
+    this.hidePivot(0);
+    const step = (t) => {
+      const f = this.flight;
+      if (!f) return;
+      const keys = this.flyKeys;
+      if (!keys.size || !this.shown()) {
+        this.flight = null;
+        keys.clear();
+        this.idleSoon();
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(0, (t - f.last) / 1000));
+      f.last = t;
+      // ease in over the first moment, so a tap moves a little
+      const speed = f.speed * (this.fast ? 4 : 1) * Math.min(1, 0.25 + (t - f.start) / 400);
+      const k = (code) => (keys.has(code) ? 1 : 0);
+      const c = this.camera;
+      const fwd = c.getWorldDirection(new THREE.Vector3());
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion);
+      // up and down: in a plan or elevation, up and down the screen
+      const vertical = c === this.ortho ? new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion) : Z;
+      const move = new THREE.Vector3()
+        .addScaledVector(right, k('KeyD') - k('KeyA'))
+        .addScaledVector(vertical, k('KeyE') - k('KeyQ'));
+      const ahead = k('KeyW') - k('KeyS');
+      if (c === this.ortho) {
+        // a plan or elevation has no depth: forward and back zoom in and out
+        if (ahead) { c.zoom = Math.min(1e5, Math.max(1e-3, c.zoom * Math.exp(ahead * dt * (this.fast ? 4 : 1.2)))); c.updateProjectionMatrix(); }
+        // sideways at a pace that suits how much of the plan is shown
+        if (move.lengthSq() > 0) move.normalize().multiplyScalar(this.halfHeight / c.zoom * 0.8 * (this.fast ? 4 : 1) * Math.min(1, 0.25 + (t - f.start) / 400) * dt);
+      } else {
+        move.addScaledVector(fwd, ahead);
+        if (move.lengthSq() > 0) move.normalize().multiplyScalar(speed * dt);
+      }
+      c.position.add(move);
+      this.controls.target.add(move);
+      this.controls.update();
+      this.render();
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   /** Turn around this model point from now on (until the next click or a new view). */

@@ -39,8 +39,11 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 - To see where a set of clashes is, click a heading of the list, for example a clash group: all its clashes appear together in the 3D view, with a dot at each clash point, coloured by status.
   **Ctrl + click** and **Shift + click** pick clashes by hand, and **Ctrl + A** (or *Show all in 3D*) takes every clash the list shows.
   Click a dot to pick that clash out, double-click it or press **Enter** to open it on its own, and press **Esc** to go back to one clash.
+- *Fold all* folds every heading, so the list shows just the clash groups (click one to see its clashes together); *Groups first* lists the groups before the clashes in no group.
+  Sorting a column puts blanks last, so sorting by *Group* lists the groups first too.
 - *Columns* chooses what the list shows; the choice is remembered.
-- In the 3D view: left-drag to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom. The view can be moved while it is still loading.
+- In the 3D view: left-drag to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom towards the mouse. The view can be moved while it is still loading.
+- Fly with **W A S D** (forward, left, back, right) and **Q** / **E** (down, up); hold **Shift** to go faster, and drag with the mouse while flying to look around.
 - Click an object, the clash point or a clash dot to orbit around that spot (shown by a green dot). Zoom in, click what you want to check, then left-drag to orbit around it.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
 - In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).

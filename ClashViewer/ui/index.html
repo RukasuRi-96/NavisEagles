@@ -101,6 +101,8 @@
                   <option value="none">Nothing</option>
                 </select>
               </label>
+              <label class="group-by" id="groupsFirstLabel" title="List the clash groups first, then the clashes in no group"><input type="checkbox" id="groupsFirst"> Groups first</label>
+              <button id="btnFoldAll" class="btn small-btn" hidden>▸ Fold all</button>
               <div class="menu" id="columnMenu">
                 <button class="btn small-btn" aria-haspopup="true" aria-expanded="false" title="Choose the columns">Columns ▾</button>
                 <div class="menu-list narrow" hidden><div id="columnList"></div><button id="btnResetWidths" class="menu-foot">Usual column widths</button></div>
@@ -200,7 +202,8 @@
     <p>Reads the Clash Detective results and saved viewpoints in a Navisworks NWD file, without Navisworks.</p>
     <h3>Moving around the 3D view</h3>
     <ul>
-      <li><b>Left drag</b>: orbit · <b>Middle drag</b>, <b>right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom. You can move the view while it is still loading.</li>
+      <li><b>Left drag</b>: orbit · <b>Middle drag</b>, <b>right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom towards the mouse (it keeps its pace however close you get, and goes on through a wall). You can move the view while it is still loading.</li>
+      <li><b>Fly</b> with the keyboard: <b>W</b> / <b>S</b> forward and back, <b>A</b> / <b>D</b> left and right, <b>Q</b> / <b>E</b> down and up; hold <b>Shift</b> to go faster. Drag with the mouse while flying to look around. The pace suits what is ahead when you start.</li>
       <li><b>Click</b> an object, a clash dot or the clash point to orbit around that spot: a green dot shows the point the view turns around. Zoom in, click what you want to look at, then drag to orbit around it.</li>
       <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items (or to all the clashes shown together) · <b>B</b>: section box on or off</li>
       <li>The Navisworks view loads the largest objects first; smaller ones appear when you stop moving or zoom in.</li>
@@ -209,6 +212,7 @@
     <ul>
       <li><b>↑ / ↓</b>: previous or next clash · click a column heading to sort</li>
       <li><b>See several clashes together:</b> click a heading of the list (for example a clash group) to see all its clashes in one 3D view. <b>Ctrl + click</b> adds or removes a clash, <b>Shift + click</b> takes a range, and <b>Ctrl + A</b> or <i>Show all in 3D</i> under the list takes every clash the list shows. Each clash point is a dot coloured by its status: click a dot to pick that clash out, double-click it (or press <b>Enter</b>) to open it on its own, and <b>Esc</b> goes back to one clash. Click the arrow of a heading to fold it.</li>
+      <li><b>Fold all</b> folds every heading, so the list shows just the clash groups (it stays folded for the other tests, until <i>Unfold all</i>). <b>Groups first</b> lists the clash groups before the clashes in no group.</li>
       <li>Filter by status, <i>Assigned to</i>, model file, level or priority. <i>Group by</i> <i>Model file</i> lists each clash under both its files, whether Item 1 or Item 2, in the Element ID order of that file's elements; that file's element is shaded green.</li>
       <li>Drag the edge of a column heading to change its width; double-click the edge for the usual width.</li>
       <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>

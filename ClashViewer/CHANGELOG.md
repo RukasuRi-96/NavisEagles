@@ -4,6 +4,19 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.5.0
+
+### Clash list
+- **Fold all** folds every heading of the list, so you see just the clash group names. Click a group to see its clashes together; click its arrow to unfold it. It stays folded when you switch tests, until you click **Unfold all**.
+- **Groups first** (on to start with) lists the clash groups before the clashes in no group.
+- Sorting a column puts empty cells last, both ways, as Excel does. Sorting by *Group* lists the groups first.
+
+### Zooming
+- The wheel now zooms towards the spot under the mouse and keeps its pace however close you get: before, it slowed down until it hardly moved. It carries on through a wall when you keep going.
+
+### Flying
+- Fly through the model with the keyboard: **W** / **S** forward and back, **A** / **D** left and right, **Q** / **E** down and up. Hold **Shift** to go faster, and drag with the mouse while flying to look around. Works in the clash view, the Navisworks view and the Viewpoints screen.
+
 ## 0.4.2
 
 ### Orbit around what you click
