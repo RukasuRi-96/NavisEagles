@@ -6,7 +6,9 @@ namespace NavisEagles.Nwd.Clash;
 
 /// <summary>
 /// Reader for the Clash Detective data (LcOpClashElement).
-/// Tree: a root (class 0x35) holding tests (0x32); a test holds groups (0x34) and results (0x33).
+/// Tree: a root (class 0x35, "TestRoot") holding tests (0x32) and, from Navisworks 2027, test folders, read as
+/// laid out like the root (class, name, comments, id, a 32-bit field, then the count of what they hold);
+/// a test holds groups (0x34) and results (0x33).
 /// Some trailing fields of groups and results are not fully understood, so the end of each record
 /// is found from the start of the next one (class, then a printable name) and checked against
 /// the tail of the record: [assigned to][status name, or -1 for none]([group priority]) [child count].
@@ -34,7 +36,9 @@ public sealed class ClashReader
         for (int p = 0; p + 8 <= b.Length; p += 4)
         {
             byte c = b[p];
-            if (c < 0x32 || c > 0x34 || b[p + 1] != 0 || b[p + 2] != 0 || b[p + 3] != 0) continue;
+            // tests, results and groups (0x32-0x34), and the root and test folders (0x35 and up): a record that
+            // follows the last clash of a test may be a folder, so folders must be found here too
+            if (c < 0x32 || c > 0x3f || b[p + 1] != 0 || b[p + 2] != 0 || b[p + 3] != 0) continue;
             uint n = BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(p + 4));
             if (n == 0 || n >= 256 || p + 8 + n > b.Length) continue;
             var s = b.AsSpan(p + 8, (int)n);
@@ -56,12 +60,47 @@ public sealed class ClashReader
     ClashData ReadAll()
     {
         var data = new ClashData();
-        r.U32();
+        r.U32();   // 2 or 3 so far
         if (r.U32() != 0x35) throw new InvalidDataException("No clash tests in this file.");
         r.Str(); Comments(); r.Guid(); r.U32();
-        uint ntests = r.U32();
-        for (int t = 0; t < ntests; t++) data.Tests.Add(Test());
+        uint n = r.U32();
+        try
+        {
+            for (int i = 0; i < n; i++) Entry(data, []);
+        }
+        catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or DecoderFallbackException)
+        {
+            // keep the tests read so far; a test cut short is dropped
+            data.Warning = (data.Tests.Count == 0
+                ? "The clash tests in this file are in a form this version cannot read yet."
+                : $"Only {data.Tests.Count} clash tests could be read; the rest are in a form this version cannot read yet.")
+                + $" (details: {e.Message})";
+        }
         return data;
+    }
+
+    /// <summary>A test, or a folder of tests (Navisworks 2027) with what it holds.</summary>
+    void Entry(ClashData data, IReadOnlyList<string> folders)
+    {
+        long at = r.Pos;
+        uint cls = U32At((int)at);
+        if (cls == 0x32)
+        {
+            var test = Test();
+            test.Folders = folders;
+            data.Tests.Add(test);
+            return;
+        }
+        r.U32();
+        string name = r.Str();
+        Comments(); r.Guid(); r.U32();
+        uint n = r.U32();
+        // a folder holds tests or folders: check the first, so that a record of another kind stops here
+        uint next = n > 0 && r.Pos + 4 <= b.Length ? U32At((int)r.Pos) : 0x32;
+        if (cls < 0x35 || n > 100_000 || name.Length == 0 || (next != 0x32 && next != cls))
+            throw new InvalidDataException($"Unknown record (class 0x{cls:x}) among the clash tests at 0x{at:x}.");
+        var inner = new List<string>(folders) { name };
+        for (int i = 0; i < n; i++) Entry(data, inner);
     }
 
     ClashTest Test()

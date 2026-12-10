@@ -6,6 +6,9 @@ import { UpdateDialog } from './update.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
 const ALL = -1;
+const FOLDER = -2;   // a test folder (Navisworks 2027) is shown: state.folder holds its path
+// the list shows clashes of more than one test
+const multiTest = () => state.testIndex < 0;
 const $ = (id) => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(`cv.${k}`); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -26,6 +29,8 @@ const state = {
   doc: null,
   screen: 'clashes',
   testIndex: -1,
+  folder: null,              // the path of the shown folder, e.g. ['S03S', 'MEP']
+  closedFolders: new Set(),  // folders folded up in the test list, by path
   results: [],
   visible: [],
   shownIds: [],
@@ -177,6 +182,8 @@ async function loadDoc() {
   state.selectedPos = null;
   state.current = null;
   state.filters = { assigned: '', file: '', level: '', priority: '' };
+  state.closedFolders.clear();
+  state.folder = null;
   const total = doc.tests.reduce((a, t) => a + t.total, 0);
   $('fileInfo').innerHTML = `<b title="${esc(doc.file)}">${esc(doc.name)}</b><span>${doc.tests.length} tests · ${total} clashes · ${doc.views} viewpoints</span>`;
   $('viewCount').textContent = doc.views;
@@ -192,10 +199,12 @@ async function loadDoc() {
   renderTests();
   if (doc.warnings.length) toast(doc.warnings.join(' '), 6000);
   if (!doc.tests.length) {
-    $('testName').textContent = 'No clash tests in this file';
-    $('testMeta').textContent = doc.views
-      ? 'This file has saved viewpoints: see Viewpoints at the top.'
-      : 'Clash Detective results are only in NWD files saved after running the tests in Navisworks Manage.';
+    $('testName').textContent = doc.clashWarning ? 'The clash tests could not be read' : 'No clash tests in this file';
+    $('testMeta').textContent = doc.clashWarning
+      ? `${doc.clashWarning} Check for a newer version with Update.`
+      : doc.views
+        ? 'This file has saved viewpoints: see Viewpoints at the top.'
+        : 'Clash Detective results are only in NWD files saved after running the tests in Navisworks Manage.';
     $('resultsBody').innerHTML = '';
     state.results = [];
     renderFilters();
@@ -207,43 +216,99 @@ async function loadDoc() {
 
 // ---------- tests ----------
 
+const pathKey = (path) => path.join('\u0001');
+const inFolder = (t, path) => path.length <= t.folders.length && path.every((n, k) => t.folders[k] === n);
+const testsIn = (path) => state.doc.tests.filter((t) => inFolder(t, path));
+
+function totals(tests) {
+  const counts = {};
+  for (const s of STATUSES) counts[s] = tests.reduce((a, t) => a + (t.counts[s] || 0), 0);
+  return { total: tests.reduce((a, t) => a + t.total, 0), counts };
+}
+
+// Tests in the order of the file, with a heading for each test folder (Navisworks 2027) before its
+// first test. A folder heading shows the totals of everything in it; its caret folds it up.
 function renderTests() {
   const ul = $('testList');
   const f = $('testFilter').value.trim().toLowerCase();
   ul.innerHTML = '';
   const tests = state.doc.tests;
-  const entries = tests.map((t, i) => ({ t, i }));
-  if (tests.length > 1) {
-    const counts = {};
-    for (const s of STATUSES) counts[s] = tests.reduce((a, t) => a + (t.counts[s] || 0), 0);
-    entries.unshift({ t: { name: 'All tests', total: tests.reduce((a, t) => a + t.total, 0), counts }, i: ALL });
-  }
-  for (const { t, i } of entries) {
-    if (f && i !== ALL && !t.name.toLowerCase().includes(f)) continue;
+  const entries = [];
+  if (tests.length > 1) entries.push({ kind: 'all', t: { name: 'All tests', ...totals(tests) }, depth: 0 });
+  const matches = (t) => !f || t.name.toLowerCase().includes(f) || t.folders.some((n) => n.toLowerCase().includes(f));
+  let prev = [];
+  tests.forEach((t, i) => {
+    if (!matches(t)) return;
+    // headings for the folders this test opens
+    let same = 0;
+    while (same < prev.length && same < t.folders.length && prev[same] === t.folders[same]) same++;
+    for (let d = same; d < t.folders.length; d++) {
+      const path = t.folders.slice(0, d + 1);
+      const inside = testsIn(path);
+      entries.push({ kind: 'folder', path, depth: d, t: { name: path[d], ...totals(inside), tests: inside.length } });
+    }
+    prev = t.folders;
+    entries.push({ kind: 'test', i, t, depth: t.folders.length, path: t.folders });
+  });
+  // a folded folder hides what is in it (not while searching)
+  const hidden = (path, own) => !f && path.some((_, k) => (k < path.length - (own ? 1 : 0)) && state.closedFolders.has(pathKey(path.slice(0, k + 1))));
+  for (const e of entries) {
+    if (e.kind === 'folder' && hidden(e.path, true)) continue;
+    if (e.kind === 'test' && hidden(e.path, false)) continue;
+    const { t } = e;
     const li = document.createElement('li');
     li.setAttribute('role', 'option');
-    li.setAttribute('aria-selected', String(i === state.testIndex));
-    if (i === ALL) li.className = 'all-tests';
+    const selected = e.kind === 'all' ? state.testIndex === ALL
+      : e.kind === 'folder' ? state.testIndex === FOLDER && pathKey(state.folder) === pathKey(e.path)
+        : state.testIndex === e.i;
+    li.setAttribute('aria-selected', String(selected));
+    if (e.kind === 'all') li.className = 'all-tests';
+    if (e.kind === 'folder') li.className = 'folder';
+    if (e.depth) li.style.marginLeft = `${e.depth * 14}px`;
     const bar = STATUSES.map((s) => t.counts[s] ? `<span class="s-${s}" style="flex:${t.counts[s]}" title="${s}: ${t.counts[s]}"></span>` : '').join('');
     const open = (t.counts.New || 0) + (t.counts.Active || 0);
-    li.innerHTML = `<div class="t-name">${esc(t.name)}</div>
-      <div class="t-meta"><span>${t.total} clash${t.total === 1 ? '' : 'es'}</span><span>${open} open</span></div>
+    const closed = e.kind === 'folder' && !f && state.closedFolders.has(pathKey(e.path));
+    const name = e.kind === 'folder'
+      ? `<span class="caret" title="${closed ? 'Show' : 'Hide'} the tests in this folder">${closed ? '▸' : '▾'}</span><span class="folder-icon" aria-hidden="true"></span>${esc(t.name)}`
+      : esc(t.name);
+    li.innerHTML = `<div class="t-name">${name}</div>
+      <div class="t-meta"><span>${e.kind === 'folder' ? `${t.tests} test${t.tests === 1 ? '' : 's'} · ` : ''}${t.total} clash${t.total === 1 ? '' : 'es'}</span><span>${open} open</span></div>
       <div class="bar">${bar}</div>`;
-    li.onclick = () => selectTest(i);
+    li.onclick = (ev) => {
+      if (e.kind === 'folder' && ev.target.closest('.caret')) {
+        const k = pathKey(e.path);
+        if (state.closedFolders.has(k)) state.closedFolders.delete(k); else state.closedFolders.add(k);
+        renderTests();
+        return;
+      }
+      if (e.kind === 'folder') selectFolder(e.path);
+      else selectTest(e.kind === 'all' ? ALL : e.i);
+    };
     ul.appendChild(li);
   }
 }
 
+function selectFolder(path) {
+  state.folder = path;
+  return selectTest(FOLDER);
+}
+
 async function selectTest(i) {
   state.testIndex = i;
+  if (i !== FOLDER) state.folder = null;
   renderTests();
   if (i === ALL) {
     $('testName').textContent = 'All tests';
     $('testMeta').textContent = `${state.doc.tests.length} tests in this file`;
     state.results = await api.getJson('/api/results');
+  } else if (i === FOLDER) {
+    const inside = new Set(testsIn(state.folder).map((t) => t.index));
+    $('testName').textContent = state.folder.join(' / ');
+    $('testMeta').textContent = `Test folder · ${inside.size} test${inside.size === 1 ? '' : 's'}`;
+    state.results = (await api.getJson('/api/results')).filter((r) => inside.has(r.testIndex));
   } else {
     const t = state.doc.tests[i];
-    $('testName').textContent = t.name;
+    $('testName').textContent = t.folders.length ? `${t.folders.join(' / ')} / ${t.name}` : t.name;
     const sel = (x, d) => (x || d).split('/').pop();
     $('testMeta').textContent = `${sel(t.selectionA, 'Selection A')}  vs  ${sel(t.selectionB, 'Selection B')} · tolerance ${mm(t.tolerance)} · last run ${date(t.lastRun) || 'unknown'}`;
     state.results = await api.getJson(`/api/tests/${i}/results`);
@@ -311,7 +376,7 @@ function renderFilters() {
 const COLUMNS = [
   { key: 'status', label: 'Status', width: 84, sort: (r) => STATUSES.indexOf(r.status) },
   { key: 'name', label: 'Clash', width: 92, sort: (r) => r.name },
-  { key: 'test', label: 'Test', width: 150, sort: (r) => r.test },
+  { key: 'test', label: 'Test', width: 150, sort: (r) => (r.folder ? `${r.folder} / ${r.test}` : r.test) },
   { key: 'group', label: 'Group', width: 120, sort: (r) => r.group || '' },
   { key: 'level', label: 'Level', width: 100, sort: (r) => r.level },
   { key: 'priority', label: 'Priority', width: 78, sort: (r) => priorityRank(r.priority) },
@@ -329,7 +394,7 @@ const COLUMNS = [
 
 const GROUPS = {
   // across all tests, groups of the same name in different tests stay apart
-  group: { label: (r) => (r.group ? (state.testIndex === ALL ? `${r.group} · ${r.test}` : r.group) : null) },
+  group: { label: (r) => (r.group ? (multiTest() ? `${r.group} · ${testLabel(r)}` : r.group) : null) },
   // a clash is listed under each of its two files, Item 1 or Item 2 alike (only under the file chosen in
   // the Model file filter, when one is), in the Element ID order of that file's elements
   file: {
@@ -345,7 +410,7 @@ const GROUPS = {
   level: { label: (r) => r.level || '(no level)' },
   priority: { label: (r) => r.priority || '(no priority)', order: (a, b) => priorityOrder(a === '(no priority)' ? '' : a, b === '(no priority)' ? '' : b) },
   status: { label: (r) => r.status, order: (a, b) => STATUSES.indexOf(a) - STATUSES.indexOf(b) },
-  test: { label: (r) => r.test },
+  test: { label: (r) => testLabel(r) },
   none: { label: () => null },
 };
 
@@ -361,9 +426,17 @@ function compareKeys(a, b) {
   return 0;
 }
 
+// the folders of a clash's test below the folder being shown ("" if none), and with its test name:
+// tests in different folders can have the same name
+function testFolderLabel(r) {
+  const t = state.doc.tests[r.testIndex];
+  return t ? t.folders.slice(state.testIndex === FOLDER ? state.folder.length : 0).join(' / ') : '';
+}
+const testLabel = (r) => (testFolderLabel(r) ? `${testFolderLabel(r)} / ${r.test}` : r.test);
+
 function shownColumns() {
   const cols = COLUMNS.filter((c) => state.columns.has(c.key));
-  if (state.testIndex === ALL && !state.columns.has('test')) cols.splice(Math.min(2, cols.length), 0, COLUMNS.find((c) => c.key === 'test'));
+  if (multiTest() && !state.columns.has('test')) cols.splice(Math.min(2, cols.length), 0, COLUMNS.find((c) => c.key === 'test'));
   return cols;
 }
 
@@ -376,7 +449,7 @@ function naturalCompare(a, b) {
 
 function matches(r, q) {
   if (!q) return true;
-  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.customStatus, r.groupStatus, r.priority, r.test,
+  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.customStatus, r.groupStatus, r.priority, r.test, r.folder,
     ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid])]
     .join(' ').toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
@@ -455,7 +528,10 @@ function renderTable() {
   const CELLS = {
     status: (r) => `<td title="${esc(customStatus(r) ? `${r.status} · ${customStatus(r)}` : r.status)}"><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span>${customStatus(r) ? ` <span class="custom-status">${esc(customStatus(r))}</span>` : ''}</td>`,
     name: (r) => `<td title="${esc(r.name)}">${esc(r.name)}${r.comments ? ' <span title="Has comments">💬</span>' : ''}</td>`,
-    test: (r) => `<td title="${esc(r.test)}">${esc(r.test)}</td>`,
+    test: (r) => {
+      const folder = testFolderLabel(r);
+      return `<td title="${esc(r.folder ? `${r.folder} / ${r.test}` : r.test)}">${folder ? `<span class="muted">${esc(folder)} / </span>` : ''}${esc(r.test)}</td>`;
+    },
     group: (r) => `<td title="${esc(r.group)}">${esc(r.group)}</td>`,
     level: (r) => `<td title="${esc(r.level)}">${esc(r.level)}</td>`,
     priority: (r) => `<td>${r.priority ? `<span class="priority p-${esc(r.priority)}">${esc(r.priority)}</span>` : ''}</td>`,
@@ -545,7 +621,7 @@ function resetColumnWidths() {
 
 function renderColumnMenu() {
   // the clash name is always shown, and so is the test when all tests are listed together
-  const fixed = (k) => k === 'name' || (k === 'test' && state.testIndex === ALL);
+  const fixed = (k) => k === 'name' || (k === 'test' && multiTest());
   $('columnList').innerHTML = COLUMNS.map((c) => `<label class="menu-check"${fixed(c.key) && c.key === 'test' ? ' title="Always shown for All tests"' : ''}><input type="checkbox" data-col="${c.key}"${state.columns.has(c.key) || fixed(c.key) ? ' checked' : ''}${fixed(c.key) ? ' disabled' : ''}> ${esc(c.label)}</label>`).join('');
 }
 
@@ -761,7 +837,7 @@ function renderDetails(d) {
       ${kv('Approved by', s.approvedBy ? `${s.approvedBy} ${date(d.approved)}` : '')}
       ${kv('Resolved', date(d.resolved))}
       ${kv('Clash point', d.point.map((v) => v.toFixed(3)).join(', ') + ' m')}
-      ${kv('Test', d.test.name)}
+      ${kv('Test', s.folder ? `${s.folder} / ${d.test.name}` : d.test.name)}
     </dl>
     <div class="items-brief">${brief(s.item1, 'i1')}${brief(s.item2, 'i2')}</div>`;
     if (d.comments.length) {

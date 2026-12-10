@@ -10,7 +10,7 @@ public static class ClashTable
 
     public static readonly string[] Columns =
     [
-        "Test", "Group", "Clash", "Status", "Custom status", "Priority", "Distance (mm)", "Level", "Found", "Assigned to", "Approved by", "Approved",
+        "Test", "Test folder", "Group", "Clash", "Status", "Custom status", "Priority", "Distance (mm)", "Level", "Found", "Assigned to", "Approved by", "Approved",
         "Clash point X (m)", "Clash point Y (m)", "Clash point Z (m)",
         "Item 1 model", "Item 1 name", "Item 1 category", "Item 1 family", "Item 1 type", "Item 1 Element ID", "Item 1 IFC GUID", "Item 1 layer",
         "Item 2 model", "Item 2 name", "Item 2 category", "Item 2 family", "Item 2 type", "Item 2 Element ID", "Item 2 IFC GUID", "Item 2 layer",
@@ -49,7 +49,7 @@ public static class ClashTable
             var i2 = doc.Item(r.Item2.Node);
             yield return
             [
-                r.Test.Name, r.Group?.Name ?? "", r.Name, r.Status.ToString(), CustomStatus(r), Priority(r), Mm(r.Distance), Level(doc, r), Date(r.Found),
+                r.Test.Name, r.Test.FolderPath, r.Group?.Name ?? "", r.Name, r.Status.ToString(), CustomStatus(r), Priority(r), Mm(r.Distance), Level(doc, r), Date(r.Found),
                 r.AssignedTo, r.ApprovedBy, Date(r.Approved),
                 r.Point[0].ToString("0.000", Inv), r.Point[1].ToString("0.000", Inv), r.Point[2].ToString("0.000", Inv),
                 i1.Model, i1.Name, i1.Category, i1.Family, i1.TypeName, i1.ElementId, i1.IfcGuid, i1.Layer,
@@ -59,7 +59,7 @@ public static class ClashTable
         }
     }
 
-    public static string[] SummaryColumns => ["Test", "Selection A", "Selection B", "Tolerance (mm)", "Last run", "Total", "New", "Active", "Reviewed", "Approved", "Resolved"];
+    public static string[] SummaryColumns => ["Test", "Selection A", "Selection B", "Tolerance (mm)", "Last run", "Total", "New", "Active", "Reviewed", "Approved", "Resolved", "Test folder"];
 
     public static IEnumerable<string[]> SummaryRows(NwdDocument doc)
     {
@@ -70,7 +70,7 @@ public static class ClashTable
             [
                 t.Name, t.SelectionA, t.SelectionB, Mm(t.Tolerance), Date(t.LastRun), t.Results.Count.ToString(Inv),
                 C(ClashStatus.New).ToString(Inv), C(ClashStatus.Active).ToString(Inv), C(ClashStatus.Reviewed).ToString(Inv),
-                C(ClashStatus.Approved).ToString(Inv), C(ClashStatus.Resolved).ToString(Inv),
+                C(ClashStatus.Approved).ToString(Inv), C(ClashStatus.Resolved).ToString(Inv), t.FolderPath,
             ];
         }
     }
@@ -96,7 +96,7 @@ public static class ClashTable
         x.AddSheet("Summary", summary, numericColumns: [3, 5, 6, 7, 8, 9, 10]);
         var rows = new List<string[]> { Columns };
         rows.AddRange(Rows(doc, results));
-        x.AddSheet("Clashes", rows, numericColumns: [6, 12, 13, 14]);
+        x.AddSheet("Clashes", rows, numericColumns: [7, 13, 14, 15]);
         return x.Save();
     }
 }

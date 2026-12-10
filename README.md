@@ -11,7 +11,7 @@ It is meant for engineers who receive clash-checked NWDs from consultants and ne
 
 | | |
 |---|---|
-| **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). |
+| **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). Tests kept in folders (Navisworks 2027) are listed in their folders; click a folder to see all the clashes of its tests. |
 | **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Priority (High, Medium, Low, set on clash groups in Navisworks 2026 or later). Filter by status, assignee, model file, level and priority; search; sort; group by clash group, model file, assignee, level, priority, status or test; choose the columns and drag their edges to resize them. *All tests* lists every clash in the file together. |
 | **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours, with an optional section box around the clash. Orbit, pan, zoom and a see-through mode in both. |
 | **Viewpoints** | The viewpoints and folders saved in the NWD, each with its section planes, markups (clouds, arrows, lines, text) and comments, drawn as Navisworks draws them. You can look around and go back to the saved view. |
@@ -31,7 +31,7 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 
 ### Working through clashes
 
-- Pick a test on the left (or *All tests*), then a clash in the list. **↑ / ↓** move to the previous or next clash.
+- Pick a test on the left (or *All tests*, or a test folder), then a clash in the list. **↑ / ↓** move to the previous or next clash.
 - To see what one team has to fix in each model, set **Assigned to** (for example `pece`) and **Group by** *Model file*.
   Each clash is listed under both its files, whether Item 1 or Item 2, in that file's Element ID order, with that file's element shaded green: ready to work through in Revit.
   To work on one file only, choose it in the **Model file** filter.

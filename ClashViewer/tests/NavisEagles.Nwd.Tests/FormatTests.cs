@@ -81,6 +81,56 @@ public class FormatTests
         Assert.Equal([5.0, 6, 7], r.Point);
     }
 
+    // a clash test whose last record is a clash with nothing after its viewpoint
+    static void Test(W w, string name, params string[] clashes)
+    {
+        w.U32(0x32).Str(name).U32(0).Guid().U32(0)
+            .U32(0)
+            .Str("ARC").U32(0).Str("MEP").U32(0).U32(0).U32(0)
+            .F64(0.01).F64(0).U32(0)
+            .U32(0)
+            .U32(1).U64(1_765_000_000).U32(1).U32(0).I32(-1)
+            .U32((uint)clashes.Length);
+        uint leaf = 1;
+        foreach (var c in clashes) { Result(w, c, leaf, leaf + 1, "", null); leaf += 2; }
+    }
+
+    static W Folder(W w, string name, uint count) => w.U32(0x35).Str(name).U32(0).Guid().U32(0).U32(count);
+
+    [Fact]
+    public void ReadsTestFolders()
+    {
+        // TestRoot: a test, a folder "S03S" holding a test and a folder "MEP" with two tests, then a last test
+        var w = new W().U32(3).U32(0x35).Str("TestRoot").U32(0).Guid().U32(0).U32(3);
+        Test(w, "Loose", "C1");
+        Folder(w, "S03S", 2);
+        Test(w, "ARC vs STR", "C1", "C2");
+        Folder(w, "MEP", 2);
+        Test(w, "ELE vs PLM", "C1");
+        Test(w, "ECS vs FPS", "C1", "C2", "C3");
+        Test(w, "Last", "C1");
+        var cd = ClashReader.Read(w.Done());
+        Assert.Null(cd.Warning);
+        Assert.Equal(["Loose", "ARC vs STR", "ELE vs PLM", "ECS vs FPS", "Last"], cd.Tests.Select(t => t.Name));
+        Assert.Equal(["", "S03S", "S03S / MEP", "S03S / MEP", ""], cd.Tests.Select(t => t.FolderPath));
+        Assert.Equal([1, 2, 1, 3, 1], cd.Tests.Select(t => t.Results.Count));
+        Assert.True(cd.HasFolders);
+        Assert.All(cd.AllResults, r => Assert.Equal(-0.025, r.Distance));
+    }
+
+    [Fact]
+    public void KeepsTheTestsReadBeforeAnUnknownRecord()
+    {
+        var w = new W().U32(3).U32(0x35).Str("TestRoot").U32(0).Guid().U32(0).U32(3);
+        Test(w, "First", "C1");
+        Test(w, "Second", "C1", "C2");
+        w.U32(0x3a).Str("Something new").U32(7).U32(7).U32(7);
+        var cd = ClashReader.Read(w.Done());
+        Assert.Equal(["First", "Second"], cd.Tests.Select(t => t.Name));
+        Assert.Equal(2, cd.Tests[1].Results.Count);
+        Assert.StartsWith("Only 2 clash tests could be read", cd.Warning);
+    }
+
     [Theory]
     [InlineData(0u, ClashPriority.NotSet, "")]
     [InlineData(1u, ClashPriority.High, "High")]

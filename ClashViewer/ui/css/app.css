@@ -220,6 +220,11 @@ select.filter.active { border-color: var(--accent); background: var(--accent-sof
 .menu-list .menu-check { border-top: 0; color: var(--text); padding: 4px 8px; }
 .menu-list .menu-check:first-of-type { border-top: 0; }
 #exportMenu .menu-check { border-top: 1px solid var(--line); color: var(--muted); }
+.test-list li.folder .t-name { display: flex; align-items: center; gap: 4px; }
+.test-list li.folder .caret { display: inline-block; width: 16px; text-align: center; color: var(--muted); border-radius: 3px; flex: none; }
+.test-list li.folder .caret:hover { background: #e3e9ef; color: var(--text); }
+.test-list li.folder .folder-icon { width: 14px; height: 10px; border: 1.5px solid #8a99a8; border-radius: 2px; position: relative; flex: none; margin-right: 3px; }
+.test-list li.folder .folder-icon::before { content: ""; position: absolute; left: -1.5px; top: -4px; width: 6px; height: 3px; border: 1.5px solid #8a99a8; border-bottom: 0; border-radius: 2px 2px 0 0; }
 .test-list li.all-tests { border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0; margin-bottom: 4px; }
 
 /* 3D view tools */

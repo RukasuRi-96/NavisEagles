@@ -3,6 +3,14 @@
 Each section below is shown in the program's **Update** window, so keep it short and written for engineers.
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes.
 
+## 0.3.0
+
+### Test folders
+- Clash tests kept in folders (a Navisworks 2027 feature) are now listed in their folders, with each folder's number of tests and clashes. Click the arrow to fold a folder; click its name to list all the clashes of the tests inside it.
+- The folder is shown before the test name in the list, the clash details, the search and a new **Test folder** column in the Excel and CSV exports. The HTML report and BCF export include it too.
+- **Not yet checked on a real file with folders.** If a file with test folders doesn't open or shows its tests wrongly, please send it so it can be fixed.
+- If some clash tests can't be read, the ones that could are still shown, with a message saying so, instead of the file failing to open.
+
 ## 0.2.2
 
 ### Priority

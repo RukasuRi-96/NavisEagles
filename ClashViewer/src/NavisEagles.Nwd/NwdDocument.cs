@@ -77,7 +77,20 @@ public sealed partial class NwdDocument : IDisposable
 
         progress?.Report(new("Reading clash tests", 0.02));
         var clashEntry = Container.Find("LcOpClashElement");
-        if (clashEntry != null) Clashes = ClashReader.Read(Container.ReadAll(clashEntry));
+        if (clashEntry != null)
+        {
+            try
+            {
+                Clashes = ClashReader.Read(Container.ReadAll(clashEntry));
+                if (Clashes.Warning != null) Warnings.Add(Clashes.Warning);
+            }
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or System.Text.DecoderFallbackException)
+            {
+                // the model and viewpoints are still worth showing
+                Clashes = new ClashData { Warning = $"The clash tests in this file are in a form this version cannot read yet. (details: {e.Message})" };
+                Warnings.Add(Clashes.Warning);
+            }
+        }
         else Warnings.Add("This file has no Clash Detective data.");
         Mark("clashes");
 

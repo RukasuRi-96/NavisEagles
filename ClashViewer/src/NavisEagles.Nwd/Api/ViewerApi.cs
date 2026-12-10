@@ -322,6 +322,7 @@ public sealed class ViewerApi : IDisposable
         {
             index = i,
             name = t.Name,
+            folders = t.Folders,
             selectionA = t.SelectionA,
             selectionB = t.SelectionB,
             tolerance = t.Tolerance,
@@ -340,6 +341,7 @@ public sealed class ViewerApi : IDisposable
             hasGeometry = d.Geometry != null,
             views = d.Views.All.Count,
             warnings = d.Warnings,
+            clashWarning = d.Clashes.Warning,
             tests,
         });
     }
@@ -355,6 +357,7 @@ public sealed class ViewerApi : IDisposable
         id = r.Id,
         test = r.Test.Name,
         testIndex = d.Clashes.Tests.IndexOf(r.Test),
+        folder = r.Test.FolderPath,
         name = r.Name,
         group = r.Group?.Name,
         status = r.Status.ToString(),

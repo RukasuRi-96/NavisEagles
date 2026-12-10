@@ -37,6 +37,12 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
 ## Clash data
 
 - Root class `0x35`, tests `0x32`, groups `0x34`, results `0x33`.
+- The root is `[class] [name "TestRoot"] [comments] [GUID] [u32] [u32 count]`, then that many entries.
+  In the files seen (Navisworks 2026) every entry is a test.
+  **Not yet confirmed:** Navisworks 2027 can put tests in folders. The reader assumes a folder is laid out like the root,
+  `[class] [name] [comments] [GUID] [u32] [u32 count]` followed by its tests and sub-folders, with a class from `0x35` up.
+  This is a guess from how the root and the viewpoint folders are stored; no file with test folders has been seen yet.
+  If an entry can't be read, the tests read before it are kept and a warning says how many there are.
 - A test holds its name, comments, GUID, saved viewpoint, Selection A and B, tolerance (m), rules, type, last run time (Unix seconds), status and its children.
 - A result holds the distance (m, negative for a hard clash), the two items as a leaf and a "composite" node (1-based pre-order node numbers in the selection tree), the clash point and box, the times found, approved and resolved, the status (0 New, 1 Active, 2 Reviewed, 3 Approved, 4 Resolved), the approver, the assignee and its viewpoint.
   - The distance comes after `u32 0, i32 −1, u32 0`. Reading only the first two works whenever the distance's 8-byte alignment skips the third, which is why this was missed at first.

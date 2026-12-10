@@ -22,12 +22,14 @@ public static class HtmlReport
         sb.Append("<h2>Summary</h2><table class=\"sum\"><thead><tr>");
         foreach (var c in ClashTable.SummaryColumns) sb.Append($"<th>{H(c)}</th>");
         sb.Append("</tr></thead><tbody>");
-        foreach (var row in ClashTable.SummaryRows(doc))
+        // tests are linked by position: tests in different folders can have the same name
+        var tests = doc.Clashes.Tests;
+        foreach (var (row, t) in ClashTable.SummaryRows(doc).Zip(tests))
         {
-            if (!byTest.Any(g => g.Key.Name == row[0])) continue;
+            if (!byTest.Any(g => g.Key == t)) continue;
             sb.Append("<tr>");
             for (int i = 0; i < row.Length; i++)
-                sb.Append(i == 0 ? $"<td><a href=\"#t{Anchor(row[0])}\">{H(row[i])}</a></td>" : $"<td>{H(row[i])}</td>");
+                sb.Append(i == 0 ? $"<td><a href=\"#t{tests.IndexOf(t)}\">{H(row[i])}</a></td>" : $"<td>{H(row[i])}</td>");
             sb.Append("</tr>");
         }
         sb.Append("</tbody></table>");
@@ -35,7 +37,8 @@ public static class HtmlReport
         foreach (var g in byTest)
         {
             var t = g.Key;
-            sb.Append($"<section id=\"t{Anchor(t.Name)}\"><h2>{H(t.Name)}</h2>");
+            string folder = t.FolderPath.Length > 0 ? $"<span class=\"folder\">{H(t.FolderPath)} /</span> " : "";
+            sb.Append($"<section id=\"t{tests.IndexOf(t)}\"><h2>{folder}{H(t.Name)}</h2>");
             sb.Append($"<p class=\"sub\">{H(t.SelectionA)} vs {H(t.SelectionB)} · tolerance {ClashTable.Mm(t.Tolerance)} mm · last run {ClashTable.Date(t.LastRun)}</p>");
             foreach (var r in g)
             {
@@ -78,7 +81,6 @@ public static class HtmlReport
         return new UTF8Encoding(false).GetBytes(sb.ToString());
     }
 
-    static string Anchor(string s) => Convert.ToHexString(Encoding.UTF8.GetBytes(s)).ToLowerInvariant();
 
     static void Dd(StringBuilder sb, string k, string v)
     {
@@ -115,6 +117,7 @@ public static class HtmlReport
         .st{font-size:12px;padding:1px 8px;border-radius:10px;color:#fff;vertical-align:middle}
         .new{background:#d32f2f}.active{background:#ef6c00}.reviewed{background:#1976d2}.approved{background:#2e7d32}.resolved{background:#7b8a99}
         .grp{font-size:12px;color:#5b6b7c;font-weight:normal}
+        .folder{color:#5b6b7c;font-weight:normal}
         .comments{margin:6px 0 0;padding-left:18px}
         @media print{body{margin:0}.clash{page-break-inside:avoid}}
         """;

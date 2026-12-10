@@ -105,11 +105,17 @@ public sealed class ClashTest : ClashNode
     public List<ClashRule> Rules { get; init; } = new();
     public List<ClashNode> Children { get; } = new();
     public List<ClashResult> Results { get; } = new();
-
+    /// <summary>Names of the test folders (Navisworks 2027) the test is in, outermost first; empty if none.</summary>
+    public IReadOnlyList<string> Folders { get; set; } = [];
+    /// <summary>The folders as one label, e.g. "Station / MEP"; "" if none.</summary>
+    public string FolderPath => string.Join(" / ", Folders);
 }
 
 public sealed class ClashData
 {
     public List<ClashTest> Tests { get; } = new();
     public IEnumerable<ClashResult> AllResults => Tests.SelectMany(t => t.Results);
+    public bool HasFolders => Tests.Any(t => t.Folders.Count > 0);
+    /// <summary>Set when part of the clash data could not be read: the tests before that point are kept.</summary>
+    public string? Warning { get; set; }
 }
