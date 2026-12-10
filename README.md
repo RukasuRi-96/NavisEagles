@@ -41,6 +41,7 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
   Click a dot to pick that clash out, double-click it or press **Enter** to open it on its own, and press **Esc** to go back to one clash.
 - *Columns* chooses what the list shows; the choice is remembered.
 - In the 3D view: left-drag to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom. The view can be moved while it is still loading.
+- Click an object, the clash point or a clash dot to orbit around that spot (shown by a green dot). Zoom in, click what you want to check, then left-drag to orbit around it.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
 - In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).
   In the Navisworks view, the largest objects load first and smaller ones fill in when you stop moving.

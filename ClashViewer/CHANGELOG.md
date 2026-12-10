@@ -4,6 +4,15 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.4.2
+
+### Orbit around what you click
+- **Click an object** in the 3D view, then left-drag: the view now orbits around the spot you clicked, which stays still on screen. A green dot shows the point it turns around. Zoom in, click what you want to check, and orbit around it.
+- **Click the clash point**, or a clash dot when several clashes are shown, to orbit around that clash. Picking a clash in the list does the same.
+- Works in the clash view, the Navisworks view and the Viewpoints screen, including plan views.
+- Orbiting stops just short of looking straight up or down, and the view never rolls over.
+- Opening another clash or viewpoint, or *Fit items*, goes back to orbiting around the clash or the middle of the view.
+
 ## 0.4.1
 
 ### Moving around the 3D view

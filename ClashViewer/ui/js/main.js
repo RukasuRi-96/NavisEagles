@@ -691,6 +691,8 @@ function initViewer() {
   updateModeButtons();
   viewer.on('render', renderLabels);
   bindMarkerPicking();
+  window.__viewer = viewer;   // for the built-in self-test and browser checks
+  window.__views = views;
 }
 
 function sectionBox(d) {
@@ -932,6 +934,9 @@ function focusPicked(id, scroll = true) {
     if (on && scroll) li.scrollIntoView({ block: 'nearest' });
   }
   viewer.setMarkerFocus(state.picked.indexOf(id));
+  // and turn around it from now on
+  const r = state.byId.get(id);
+  if (r && state.screen === 'clashes') viewer.setPivot(r.point);
 }
 
 /** A box around all the clashes shown, the size the Section box tool asks for; null when it is off. */
@@ -967,7 +972,7 @@ function renderMultiDetails() {
       <div class="multi-title"><b>${rows.length} clashes shown together</b>${state.pickLabel ? ` <span class="muted">· ${esc(state.pickLabel)}</span>` : ''}
         <button class="btn small-btn" id="btnBackToOne" title="Show only the clash picked out (Esc)">Back to one clash</button></div>
       <div class="multi-counts">${counts.map(([s, n]) => `<span class="status"><span class="dot s-${s}"></span>${s} ${n}</span>`).join('')}</div>
-      <div class="muted small">Each dot in the 3D view is a clash point, coloured by its status. Click a dot or a clash below to pick it out (↑ / ↓ step through them); double-click, or press Enter, to open it on its own.</div>
+      <div class="muted small">Each dot in the 3D view is a clash point, coloured by its status. Click a dot or a clash below to pick it out (↑ / ↓ step through them); the view then turns around the dot clicked. Double-click, or press Enter, to open it on its own.</div>
     </div>
     <ol class="multi-list" id="multiList">${rows.map((r) => `<li data-id="${r.id}"${r.id === state.selectedId ? ' class="focus"' : ''}>
       <span class="dot s-${r.status}" title="${r.status}"></span><b>${esc(r.name)}</b><span class="num">${mm(r.distance)}</span>
@@ -1010,24 +1015,19 @@ function renderLabels() {
 
 function hideTip() { $('markerTip').hidden = true; }
 
-/** Clicking a dot picks that clash out; double-clicking opens it on its own; hovering names it. */
+/**
+ * Clicking a dot picks that clash out (and the view then turns around it: see Viewer3D.click);
+ * double-clicking opens it on its own; hovering names it.
+ */
 function bindMarkerPicking() {
   const canvas = $('canvas3d');
-  let down = null;
   let frame = 0;
   const at = (e) => {
     const r = canvas.getBoundingClientRect();
     return viewer.pickMarker(e.clientX - r.left, e.clientY - r.top);
   };
-  canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; hideTip(); });
-  canvas.addEventListener('pointerup', (e) => {
-    if (!down || !isMulti()) return;
-    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
-    down = null;
-    if (moved) return;
-    const i = at(e);
-    if (i >= 0) focusPicked(state.picked[i]);
-  });
+  viewer.on('markerclick', (i) => { if (isMulti()) focusPicked(state.picked[i]); });
+  canvas.addEventListener('pointerdown', hideTip);
   canvas.addEventListener('dblclick', (e) => {
     if (!isMulti()) return;
     const i = at(e);

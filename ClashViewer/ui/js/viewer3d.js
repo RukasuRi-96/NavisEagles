@@ -39,6 +39,7 @@ const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 // round sprites for clash points, drawn once
 let disc = null;
 let ring = null;
+let pivot = null;
 function spriteTexture(draw) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
@@ -53,6 +54,13 @@ function discTexture() {
     g.beginPath(); g.arc(32, 32, 25, 0, 2 * Math.PI); g.fillStyle = '#ffffff'; g.fill();
   });
 }
+function pivotTexture() {
+  return pivot ||= spriteTexture((g) => {
+    g.beginPath(); g.arc(32, 32, 28, 0, 2 * Math.PI); g.fillStyle = '#ffffff'; g.fill();
+    g.beginPath(); g.arc(32, 32, 22, 0, 2 * Math.PI); g.fillStyle = '#1d2733'; g.fill();
+    g.beginPath(); g.arc(32, 32, 13, 0, 2 * Math.PI); g.fillStyle = '#2bd36b'; g.fill();
+  });
+}
 function ringTexture() {
   return ring ||= spriteTexture((g) => {
     g.beginPath(); g.arc(32, 32, 27, 0, 2 * Math.PI); g.lineWidth = 8; g.strokeStyle = '#ffffff'; g.stroke();
@@ -63,6 +71,7 @@ const Z = new THREE.Vector3(0, 0, 1);
 // Navisworks draws an orthographic view without cutting at the camera: things behind the saved
 // camera position show too. The camera is placed this far back along its direction instead.
 const ORTHO_BACK = 3000;
+const MAX_TILT = Math.asin(0.9995);   // how close to straight up or down turning goes
 
 export class Viewer3D {
   constructor(canvas, { interactive = true } = {}) {
@@ -95,14 +104,18 @@ export class Viewer3D {
     this.items = [];
     this.context = [];
     this.halfHeight = 5;    // orthographic view: half the height at zoom 1
-    this.listeners = { idle: [], moved: [], resize: [], render: [] };
+    this.listeners = { idle: [], moved: [], resize: [], render: [], markerclick: [] };
     this.markerList = [];
+    this.pivot = null;       // the point the view turns around, set by clicking (view coordinates); null: the middle of the view
+    this.clashPoint = null;  // the clash point of the one clash shown (model coordinates)
     if (interactive) {
       this.controls = new OrbitControls(this.camera, canvas);
       this.controls.screenSpacePanning = true;
       this.controls.zoomToCursor = true;
       // left: orbit · middle or right: pan (Shift + left too) · wheel: zoom
       this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+      // turning is done here (see bindTurning), around the point last clicked; the controls pan and zoom
+      this.controls.enableRotate = false;
       // the middle button pans here: no autoscroll, and no text selection from a drag
       canvas.addEventListener('mousedown', (e) => {
         e.preventDefault();
@@ -113,13 +126,14 @@ export class Viewer3D {
       this.controls.addEventListener('change', () => { this.render(); if (!this.applying) this.emit('moved'); });
       this.controls.addEventListener('end', () => this.idleSoon());
       canvas.addEventListener('wheel', () => this.idleSoon(), { passive: true });
+      this.bindTurning(canvas);
       new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
       this.resize();
     }
   }
 
   on(event, cb) { this.listeners[event].push(cb); }
-  emit(event) { for (const cb of this.listeners[event]) cb(); }
+  emit(event, ...args) { for (const cb of this.listeners[event]) cb(...args); }
   idleSoon() {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => this.emit('idle'), 350);
@@ -162,7 +176,9 @@ export class Viewer3D {
     this.box = null;
     this.boxLines = null;
     this.markerList = [];
-    this.markerDots = this.markerFocus = null;
+    this.markerDots = this.markerFocus = this.pivotMark = null;
+    this.pivot = null;
+    this.clashPoint = null;
     this.hasOrigin = false;
     this.info = null;
   }
@@ -260,6 +276,7 @@ export class Viewer3D {
   world(v) { return [v.x + this.origin[0], v.y + this.origin[1], v.z + this.origin[2]]; }
 
   marker(point, radius) {
+    this.clashPoint = point;
     const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12),
       new THREE.MeshBasicMaterial({ color: 0xffd600, depthTest: false, transparent: true, opacity: 0.9 }));
     m.position.copy(this.local(point));
@@ -346,6 +363,131 @@ export class Viewer3D {
     return best;
   }
 
+  // ---------- turning around a point ----------
+
+  /**
+   * Left-drag turns the view around the pivot: the point last clicked (it stays where it is on screen),
+   * or else the middle of the view. A click without dragging sets the pivot: on a clash dot or the clash
+   * point, that clash; on an object, the spot clicked. Shift + left-drag pans (the controls do that).
+   */
+  bindTurning(canvas) {
+    const pointers = new Set();
+    let drag = null;
+    canvas.addEventListener('pointerdown', (e) => {
+      pointers.add(e.pointerId);
+      if (pointers.size > 1) { drag = null; return; }   // two fingers: the controls zoom and pan
+      const turning = e.button === 0 && !(e.shiftKey || e.ctrlKey || e.metaKey);
+      drag = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, turning, button: e.button };
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drag || pointers.size !== 1) return;
+      if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) {
+        drag.moved = true;
+        if (drag.turning) { drag.x = drag.x0; drag.y = drag.y0; this.showPivot(); }
+      }
+      if (drag.turning && drag.moved) {
+        const h = this.height;
+        this.turn(-2 * Math.PI * (e.clientX - drag.x) / h, -2 * Math.PI * (e.clientY - drag.y) / h);
+        drag.x = e.clientX; drag.y = e.clientY;
+      }
+    });
+    const end = (e) => {
+      pointers.delete(e.pointerId);
+      const d = drag;
+      drag = null;
+      if (!d) return;
+      if (d.turning && d.moved) { this.hidePivot(400); this.idleSoon(); } else if (!d.moved && d.button === 0 && e.type === 'pointerup') this.click(e);
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  }
+
+  /** Turn the camera around the pivot: yaw about the vertical, pitch about the camera's own horizontal. */
+  turn(yaw, pitch) {
+    const cam = this.camera;
+    const pivot = this.pivot || this.controls.target;
+    const dir = cam.getWorldDirection(new THREE.Vector3());
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+    // pitching about the camera's horizontal raises or lowers the view by the same angle: stop just short of
+    // straight up and straight down (a saved plan view may start past that, and can still be tilted back)
+    const tilt = Math.asin(Math.max(-1, Math.min(1, dir.z)));
+    if (pitch > 0 && tilt + pitch > MAX_TILT) pitch = Math.max(0, MAX_TILT - tilt);
+    if (pitch < 0 && tilt + pitch < -MAX_TILT) pitch = Math.min(0, -MAX_TILT - tilt);
+    const q = new THREE.Quaternion().setFromAxisAngle(Z, yaw).multiply(new THREE.Quaternion().setFromAxisAngle(right, pitch));
+    const around = (v) => v.sub(pivot).applyQuaternion(q).add(pivot);
+    around(cam.position);
+    cam.quaternion.premultiply(q);
+    around(this.controls.target);
+    if (cam === this.ortho) {
+      // keep the orthographic camera at its distance behind what it looks at
+      const d = cam.getWorldDirection(new THREE.Vector3());
+      cam.position.copy(this.controls.target).addScaledVector(d, -ORTHO_BACK);
+    }
+    this.controls.update();
+    this.render();
+  }
+
+  click(e) {
+    const r = this.canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const i = this.pickMarker(x, y);
+    if (i >= 0) {
+      this.setPivot(this.markerList[i].point);
+      this.emit('markerclick', i);
+      return;
+    }
+    const s = this.clashPoint && this.toScreen(this.clashPoint);
+    if (s && Math.hypot(s.x - x, s.y - y) < 14) { this.setPivot(this.clashPoint); return; }
+    const hit = this.raycast(x, y);
+    if (hit) this.setPivot(this.world(hit));
+  }
+
+  /** Turn around this model point from now on (until the next click or a new view). */
+  setPivot(point) {
+    const p = this.local(point);
+    this.pivot = p;
+    // the controls zoom towards, and pan with, a point straight ahead at the pivot's depth
+    const dir = this.camera.getWorldDirection(new THREE.Vector3());
+    const depth = p.clone().sub(this.camera.position).dot(dir);
+    if (depth > 0.05) this.setPivotDistance(depth, true);
+    this.showPivot();
+    this.hidePivot(900);
+  }
+
+  /** The nearest surface under a spot on the canvas (CSS pixels), in view coordinates; null for none. */
+  raycast(x, y) {
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1), this.camera);
+    const kept = (h) => this.clip.every((pl) => pl.distanceToPoint(h.point) >= -1e-4);
+    const first = (meshes) => ray.intersectObjects(meshes, false).find(kept);
+    // seeing through the model: the red and green items behind it come first
+    const hit = (this.opts.ghost && first(this.items)) || first(this.model.children);
+    return hit ? hit.point : null;
+  }
+
+  showPivot() {
+    const p = this.pivot || this.controls?.target;
+    if (!p) return;
+    clearTimeout(this.pivotTimer);
+    if (!this.pivotMark) {
+      this.pivotMark = this.points(new Float32Array(3), null, 18, pivotTexture(), 23);
+      this.pivotMark.userData.clashPoints = false;
+    }
+    this.pivotMark.geometry.attributes.position.setXYZ(0, p.x, p.y, p.z);
+    this.pivotMark.geometry.attributes.position.needsUpdate = true;
+    this.pivotMark.visible = true;
+    this.render();
+  }
+
+  hidePivot(after = 0) {
+    clearTimeout(this.pivotTimer);
+    this.pivotTimer = setTimeout(() => {
+      if (!this.pivotMark) return;
+      this.pivotMark.visible = false;
+      this.render();
+    }, after);
+  }
+
   // ---------- cameras ----------
 
   /**
@@ -374,6 +516,7 @@ export class Viewer3D {
    */
   setCamera(cam) {
     if (!this.hasOrigin) { this.origin = cam.position.slice(); this.hasOrigin = true; }
+    this.pivot = null;
     const pos = this.local(cam.position);
     const dir = v3(cam.direction).normalize();
     // The view orbits about the vertical. Looking straight down (plan views) the screen's "up" is
@@ -420,9 +563,9 @@ export class Viewer3D {
     if (this.controls) this.controls.object = c;
   }
 
-  /** Orbit around the point this far ahead of the camera, without changing the view. */
-  setPivotDistance(distance) {
-    if (!this.controls || !(distance > 0)) return;
+  /** Orbit around the point this far ahead of the camera, without changing the view (not once a point was clicked). */
+  setPivotDistance(distance, clicked = false) {
+    if (!this.controls || !(distance > 0) || (this.pivot && !clicked)) return;
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
     this.applying = true;
@@ -495,6 +638,7 @@ export class Viewer3D {
   /** Zoom to a box (in the view's own coordinates), keeping the viewing direction. */
   fitBox(box) {
     if (!box || box.isEmpty()) return;
+    this.pivot = null;
     const center = box.getCenter(new THREE.Vector3());
     const radius = Math.max(0.3, box.getSize(new THREE.Vector3()).length() / 2);
     const dir = new THREE.Vector3();
