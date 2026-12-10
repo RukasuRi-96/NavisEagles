@@ -101,6 +101,15 @@ export class Viewer3D {
       this.controls = new OrbitControls(this.camera, canvas);
       this.controls.screenSpacePanning = true;
       this.controls.zoomToCursor = true;
+      // left: orbit · middle or right: pan (Shift + left too) · wheel: zoom
+      this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+      // the middle button pans here: no autoscroll, and no text selection from a drag
+      canvas.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        // still take the keyboard away from a search box, as a click normally does
+        if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+      });
+      canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
       this.controls.addEventListener('change', () => { this.render(); if (!this.applying) this.emit('moved'); });
       this.controls.addEventListener('end', () => this.idleSoon());
       canvas.addEventListener('wheel', () => this.idleSoon(), { passive: true });

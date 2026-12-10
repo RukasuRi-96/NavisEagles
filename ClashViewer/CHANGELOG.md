@@ -4,6 +4,13 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.4.1
+
+### Moving around the 3D view
+- **Middle-drag now pans** the view, like right-drag or Shift + drag; it no longer zooms. The wheel still zooms.
+- The view can be turned while it is still loading. Before, a drag during loading highlighted the text of the whole window and could show the "Drop the NWD file" sign.
+- The "Drop the NWD file" sign now only appears when a file is dragged onto the window.
+
 ## 0.4.0
 
 ### See several clashes together

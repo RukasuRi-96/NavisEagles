@@ -40,7 +40,7 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
   **Ctrl + click** and **Shift + click** pick clashes by hand, and **Ctrl + A** (or *Show all in 3D*) takes every clash the list shows.
   Click a dot to pick that clash out, double-click it or press **Enter** to open it on its own, and press **Esc** to go back to one clash.
 - *Columns* chooses what the list shows; the choice is remembered.
-- In the 3D view: left-drag to orbit, right-drag (or Shift + drag) to pan, and use the wheel to zoom.
+- In the 3D view: left-drag to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom. The view can be moved while it is still loading.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
 - In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).
   In the Navisworks view, the largest objects load first and smaller ones fill in when you stop moving.
@@ -105,16 +105,16 @@ Each push that changes `ClashViewer/` runs the **Clash Viewer** workflow on a Wi
 3. Tag that commit and push the tag:
 
    ```bash
-   git tag v0.4.0
+   git tag v0.4.1
    ```
 
    ```bash
-   git push origin v0.4.0
+   git push origin v0.4.1
    ```
 
 The workflow then builds and tests that version and, if everything passes, publishes a GitHub release with `ClashViewer-win-x64.zip`, its `.sha256` checksum and the changelog section as notes.
 The notes also carry the sections of any versions that were never published (since the newest published release), so the Update window shows everything that changed.
-A release can also be made on GitHub's website (*Releases › Draft a new release*, with a new tag such as `v0.4.0`); the workflow then adds the package and the notes to it.
+A release can also be made on GitHub's website (*Releases › Draft a new release*, with a new tag such as `v0.4.1`); the workflow then adds the package and the notes to it.
 Every Clash Viewer that checks for updates then offers it. Pre-releases and drafts are never offered.
 
 To build it yourself you need the .NET 10 SDK:

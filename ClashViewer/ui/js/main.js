@@ -1382,15 +1382,21 @@ function bind() {
     }
   });
 
-  // drag and drop an NWD file
+  // drag and drop an NWD file; dragging anything else (such as selected text) shows no hint
   let depth = 0;
-  window.addEventListener('dragenter', (e) => { e.preventDefault(); if (++depth === 1) document.body.classList.add('drop-hint'); });
-  window.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; document.body.classList.remove('drop-hint'); } });
-  window.addEventListener('dragover', (e) => e.preventDefault());
+  const fileDrag = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  const endDrag = () => { depth = 0; document.body.classList.remove('drop-hint'); };
+  window.addEventListener('dragenter', (e) => {
+    if (!fileDrag(e)) return;
+    e.preventDefault();
+    if (++depth === 1) document.body.classList.add('drop-hint');
+  });
+  window.addEventListener('dragleave', (e) => { if (fileDrag(e) && --depth <= 0) endDrag(); });
+  window.addEventListener('dragover', (e) => { if (fileDrag(e)) e.preventDefault(); });
+  window.addEventListener('dragend', endDrag);
   window.addEventListener('drop', (e) => {
     e.preventDefault();
-    depth = 0;
-    document.body.classList.remove('drop-hint');
+    endDrag();
     const files = e.dataTransfer?.files;
     if (!files?.length) return;
     if (!api.sendDroppedFiles(files)) toast('Use the Open button to choose the file.');
