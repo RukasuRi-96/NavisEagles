@@ -38,6 +38,9 @@ public static class ClashTable
 
     public static string PriorityName(ClashPriority p) => p == ClashPriority.NotSet ? "" : p.ToString();
 
+    /// <summary>A coordinate of the file in metres, to the millimetre.</summary>
+    public static string M(double v, NwdDocument doc) => (v / doc.UnitsPerMetre).ToString("0.000", Inv);
+
     public static string Comments(ClashResult r) =>
         string.Join("\n", r.Comments.Select(c => $"{Date(c.Time)} {c.Author}: {c.Body}".Trim()));
 
@@ -51,7 +54,7 @@ public static class ClashTable
             [
                 r.Test.Name, r.Test.FolderPath, r.Group?.Name ?? "", r.Name, r.Status.ToString(), CustomStatus(r), Priority(r), Mm(r.Distance), Level(doc, r), Date(r.Found),
                 r.AssignedTo, r.ApprovedBy, Date(r.Approved),
-                r.Point[0].ToString("0.000", Inv), r.Point[1].ToString("0.000", Inv), r.Point[2].ToString("0.000", Inv),
+                M(r.Point[0], doc), M(r.Point[1], doc), M(r.Point[2], doc),
                 i1.Model, i1.Name, i1.Category, i1.Family, i1.TypeName, i1.ElementId, i1.IfcGuid, i1.Layer,
                 i2.Model, i2.Name, i2.Category, i2.Family, i2.TypeName, i2.ElementId, i2.IfcGuid, i2.Layer,
                 Comments(r),
@@ -75,12 +78,26 @@ public static class ClashTable
         }
     }
 
-    public static byte[] Csv(NwdDocument doc, IEnumerable<ClashResult>? results = null)
+    /// <summary>
+    /// What became of a clash in a newer file (Compare), added as the last columns: the outcome and a sentence on it.
+    /// </summary>
+    public delegate (string Now, string Note) NowOf(ClashResult r);
+
+    public static readonly string[] NowColumns = ["Now (in the newer file)", "Now: details"];
+
+    static IEnumerable<string[]> WithNow(NwdDocument doc, IEnumerable<ClashResult>? results, NowOf? now)
+    {
+        var list = (results ?? doc.Clashes.AllResults).ToList();
+        if (now == null) return Rows(doc, list);
+        return Rows(doc, list).Zip(list, (row, r) => { var (n, note) = now(r); return (string[])[.. row, n, note]; });
+    }
+
+    public static byte[] Csv(NwdDocument doc, IEnumerable<ClashResult>? results = null, NowOf? now = null)
     {
         var sb = new System.Text.StringBuilder();
         void Line(IEnumerable<string> cells) => sb.Append(string.Join(",", cells.Select(Quote))).Append("\r\n");
-        Line(Columns);
-        foreach (var row in Rows(doc, results)) Line(row);
+        Line(now == null ? Columns : [.. Columns, .. NowColumns]);
+        foreach (var row in WithNow(doc, results, now)) Line(row);
         var bom = new System.Text.UTF8Encoding(true);
         return [.. bom.GetPreamble(), .. bom.GetBytes(sb.ToString())];
     }
@@ -88,14 +105,14 @@ public static class ClashTable
     static string Quote(string s) =>
         s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
 
-    public static byte[] Xlsx(NwdDocument doc, IEnumerable<ClashResult>? results = null)
+    public static byte[] Xlsx(NwdDocument doc, IEnumerable<ClashResult>? results = null, NowOf? now = null)
     {
         var x = new XlsxWriter();
         var summary = new List<string[]> { SummaryColumns };
         summary.AddRange(SummaryRows(doc));
         x.AddSheet("Summary", summary, numericColumns: [3, 5, 6, 7, 8, 9, 10]);
-        var rows = new List<string[]> { Columns };
-        rows.AddRange(Rows(doc, results));
+        var rows = new List<string[]> { now == null ? Columns : [.. Columns, .. NowColumns] };
+        rows.AddRange(WithNow(doc, results, now));
         x.AddSheet("Clashes", rows, numericColumns: [7, 13, 14, 15]);
         return x.Save();
     }

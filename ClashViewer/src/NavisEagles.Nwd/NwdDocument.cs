@@ -51,6 +51,12 @@ public sealed partial class NwdDocument : IDisposable
     public Fragments? Fragments { get; private set; }
     public GeometryStore? Geometry { get; private set; }
     public List<string> Warnings { get; } = new();
+
+    /// <summary>
+    /// Length units of the file's coordinates per metre: 1 for metres, 3.28084 for feet. Positions, boxes and
+    /// cameras stay in the file's units; clash distances and tolerances are converted to metres on reading.
+    /// </summary>
+    public double UnitsPerMetre { get; private set; } = 1;
     public Dictionary<string, double> Timings { get; } = new();
 
     readonly Dictionary<int, ItemInfo> itemCache = new();
@@ -105,6 +111,16 @@ public sealed partial class NwdDocument : IDisposable
             });
         Mark("views");
 
+        // Navisworks keeps the coordinates in the units of the first model loaded (feet for models from Revit)
+        // and stores no flag for it that we know of; every camera does store its walk-through avatar, 1.8 m
+        // tall unless changed, in those units.
+        UnitsPerMetre = DetectUnits(Clashes.AllResults.Select(r => r.Viewpoint).Concat(Views.All.Select(v => v.Camera)));
+        if (UnitsPerMetre != 1)
+        {
+            foreach (var t in Clashes.Tests) t.Tolerance /= UnitsPerMetre;
+            foreach (var r in Clashes.AllResults) r.Distance /= UnitsPerMetre;
+        }
+
         progress?.Report(new("Reading the selection tree", 0.08));
         var treeEntry = Container.Find("LcOpNwdLogicalHierarchy");
         Tree = Hierarchy.Empty();
@@ -158,6 +174,20 @@ public sealed partial class NwdDocument : IDisposable
         Mark("items");
         progress?.Report(new("Ready", 1));
     }
+
+    /// <summary>Units per metre from the avatar height of the cameras: metres, feet, inches, centimetres or millimetres.</summary>
+    public static double DetectUnits(IEnumerable<Viewpoint?> cameras)
+    {
+        var heights = cameras.Where(c => c != null && c.AvatarHeight > 0 && double.IsFinite(c.AvatarHeight))
+            .Select(c => c!.AvatarHeight).Order().ToList();
+        if (heights.Count == 0) return 1;
+        double ratio = heights[heights.Count / 2] / 1.8;
+        foreach (double u in KnownUnits)
+            if (ratio > u / 1.25 && ratio < u * 1.25) return u;
+        return 1;
+    }
+
+    static readonly double[] KnownUnits = [1, 1 / 0.3048, 1 / 0.0254, 100, 1000];
 
     /// <summary>Runs one part of the loading; if it fails, adds a warning ("{what} could not be read ...{after}").</summary>
     bool Try(string what, string after, Action read)

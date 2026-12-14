@@ -44,7 +44,7 @@ public static class BcfWriter
                 var i1 = doc.Item(r.Item1.Node);
                 var i2 = doc.Item(r.Item2.Node);
                 Put(zip, $"{topic}/markup.bcf", w => Markup(w, doc, r, topic, vpGuid, i1, i2, png != null));
-                Put(zip, $"{topic}/viewpoint.bcfv", w => Viewpoint(w, r, vpGuid, i1, i2));
+                Put(zip, $"{topic}/viewpoint.bcfv", w => Viewpoint(w, r, vpGuid, i1, i2, doc.UnitsPerMetre));
                 if (png != null)
                 {
                     var e = zip.CreateEntry($"{topic}/snapshot.png", CompressionLevel.NoCompression);
@@ -74,7 +74,7 @@ public static class BcfWriter
         w.WriteElementString("CreationDate", created);
         w.WriteElementString("CreationAuthor", "Navisworks Clash Detective");
         if (r.AssignedTo.Length > 0) w.WriteElementString("AssignedTo", r.AssignedTo);
-        w.WriteElementString("Description", Describe(r, i1, i2));
+        w.WriteElementString("Description", Describe(r, i1, i2, doc.UnitsPerMetre));
         w.WriteEndElement();
         foreach (var c in r.Comments)
         {
@@ -96,17 +96,17 @@ public static class BcfWriter
         w.WriteEndElement();
     }
 
-    public static string Describe(ClashResult r, ItemInfo i1, ItemInfo i2)
+    public static string Describe(ClashResult r, ItemInfo i1, ItemInfo i2, double units = 1)
     {
         var sb = new StringBuilder();
         sb.Append($"Status: {r.Status}. Distance: {ClashTable.Mm(r.Distance)} mm. Found: {ClashTable.Date(r.Found)}.\n");
         sb.Append($"Item 1: {i1.Label} ({i1.Category}) in {i1.Model}\n");
         sb.Append($"Item 2: {i2.Label} ({i2.Category}) in {i2.Model}\n");
-        sb.Append($"Clash point (m): {r.Point[0].ToString("0.000", Inv)}, {r.Point[1].ToString("0.000", Inv)}, {r.Point[2].ToString("0.000", Inv)}");
+        sb.Append($"Clash point (m): {(r.Point[0] / units).ToString("0.000", Inv)}, {(r.Point[1] / units).ToString("0.000", Inv)}, {(r.Point[2] / units).ToString("0.000", Inv)}");
         return sb.ToString();
     }
 
-    static void Viewpoint(XmlWriter w, ClashResult r, string vpGuid, ItemInfo i1, ItemInfo i2)
+    static void Viewpoint(XmlWriter w, ClashResult r, string vpGuid, ItemInfo i1, ItemInfo i2, double units)
     {
         w.WriteStartElement("VisualizationInfo");
         w.WriteAttributeString("Guid", vpGuid);
@@ -139,7 +139,8 @@ public static class BcfWriter
         double fov = 60;
         if (r.Viewpoint is { } vp)
         {
-            pos = vp.Position; dir = vp.Direction; up = vp.Up;
+            // BCF is in metres; the file can be in feet
+            pos = vp.Position.Select(v => v / units).ToArray(); dir = vp.Direction; up = vp.Up;
             if (vp.Projection == Projection.Orthographic)
             {
                 // BCF: ViewToWorldScale is the vertical extent of the view in metres
@@ -147,7 +148,7 @@ public static class BcfWriter
                 Vec(w, "CameraViewPoint", pos);
                 Vec(w, "CameraDirection", dir);
                 Vec(w, "CameraUpVector", up);
-                w.WriteElementString("ViewToWorldScale", vp.ViewHeight.ToString("0.###", Inv));
+                w.WriteElementString("ViewToWorldScale", (vp.ViewHeight / units).ToString("0.###", Inv));
                 w.WriteEndElement();
                 w.WriteEndElement();
                 return;
@@ -158,7 +159,7 @@ public static class BcfWriter
         {
             // look at the clash point from above and to the side, 8 m away
             dir = Norm([-1, -1, -0.8]);
-            pos = [r.Point[0] - 8 * dir[0], r.Point[1] - 8 * dir[1], r.Point[2] - 8 * dir[2]];
+            pos = [r.Point[0] / units - 8 * dir[0], r.Point[1] / units - 8 * dir[1], r.Point[2] / units - 8 * dir[2]];
             up = [0, 0, 1];
         }
         w.WriteStartElement("PerspectiveCamera");

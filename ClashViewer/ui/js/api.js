@@ -37,6 +37,27 @@ export async function chooseFile() {
   if (path) await postJson('/api/open', { path: path.replace(/^"|"$/g, '') });
 }
 
+/** Ask for the newer file to check the clashes against. */
+export async function chooseAfterFile() {
+  if (inHost) { window.chrome.webview.postMessage({ type: 'openAfter' }); return; }
+  const path = window.prompt('Path of the newer NWD file on this computer:');
+  if (path) await postJson('/api/compare/open', { path: path.replace(/^"|"$/g, '') });
+}
+
+export async function openAfterPath(path) {
+  if (inHost) { window.chrome.webview.postMessage({ type: 'openAfterPath', path }); return; }
+  await postJson('/api/compare/open', { path });
+}
+
+/** A file dropped on the newer file's slot. */
+export function sendDroppedAfter(files) {
+  if (inHost && window.chrome.webview.postMessageWithAdditionalObjects) {
+    window.chrome.webview.postMessageWithAdditionalObjects({ type: 'dropAfter' }, files);
+    return true;
+  }
+  return false;
+}
+
 export async function openPath(path) {
   if (inHost) { window.chrome.webview.postMessage({ type: 'openPath', path }); return; }
   await postJson('/api/open', { path });

@@ -20,6 +20,14 @@ public sealed class ViewRequest
     /// <summary>Section box: only what is inside is kept.</summary>
     public double[]? BoxMin { get; init; }
     public double[]? BoxMax { get; init; }
+    /// <summary>
+    /// The model around the clash items: other objects are only sent when they reach into this box (the items are
+    /// always sent). Unlike the section box, nothing is cut.
+    /// </summary>
+    public double[]? AroundMin { get; init; }
+    public double[]? AroundMax { get; init; }
+    /// <summary>Send only the clash items.</summary>
+    public bool ItemsOnly { get; init; }
     /// <summary>Selection tree nodes to draw as clash item 1 and item 2 (with everything under them).</summary>
     public int[]? Item1 { get; init; }
     public int[]? Item2 { get; init; }
@@ -29,6 +37,14 @@ public sealed class ViewRequest
     public double MinSize { get; init; } = 0.003;
     /// <summary>Point that positions are given relative to; the camera position when not set.</summary>
     public double[]? Origin { get; init; }
+    /// <summary>Fragments to leave out (true), for example models that a newer copy in the same file replaces.</summary>
+    public bool[]? Hidden { get; init; }
+    /// <summary>
+    /// When the request is in another file's coordinates: a point p of the request is <c>FrameScale * p + FrameOffset</c>
+    /// in this file. The scene is then drawn in the request's coordinates, so two files can be shown side by side.
+    /// </summary>
+    public double FrameScale { get; init; } = 1;
+    public double[]? FrameOffset { get; init; }
 }
 
 /// <summary>
@@ -45,7 +61,16 @@ public static class ViewSceneBuilder
         var st = stats = new SceneStats();
         var fr = doc.Fragments ?? throw new InvalidOperationException("No geometry in this file.");
         var geo = doc.Geometry ?? throw new InvalidOperationException("No geometry in this file.");
-        double[] o = v.Origin is { Length: 3 } ? v.Origin : v.Position;
+        // the request in this file's coordinates
+        double fs = v.FrameScale > 0 && double.IsFinite(v.FrameScale) ? v.FrameScale : 1;
+        double[] ft = v.FrameOffset is { Length: 3 } ? v.FrameOffset : [0, 0, 0];
+        double[] M(double[] p) => [fs * p[0] + ft[0], fs * p[1] + ft[1], fs * p[2] + ft[2]];
+        double[] viewOrigin = v.Origin is { Length: 3 } ? v.Origin : v.Position;
+        double[] o = M(viewOrigin);
+        double[] position = M(v.Position);
+        double[]? bmin = v.BoxMin is { Length: 3 } ? M(v.BoxMin) : null, bmax = v.BoxMax is { Length: 3 } ? M(v.BoxMax) : null;
+        double[]? amin = v.AroundMin is { Length: 3 } ? M(v.AroundMin) : null, amax = v.AroundMax is { Length: 3 } ? M(v.AroundMax) : null;
+        var hidden = v.Hidden is { } hid && hid.Length == fr.Count ? hid : null;
 
         // camera frame
         var d = Norm(v.Direction);
@@ -54,9 +79,9 @@ public static class ViewSceneBuilder
         var u = Cross(r, d);
         double aspect = Math.Clamp(v.Aspect, 0.1, 10);
         double tanY = Math.Tan(Math.Clamp(v.Fov, 0.01, 3.0) / 2), tanX = tanY * aspect;
-        double halfH = Math.Max(v.Height, 1e-3) / 2, halfW = halfH * aspect;
+        double halfH = Math.Max(v.Height * fs, 1e-3) / 2, halfW = halfH * aspect;
         const double Slack = 1.15;   // load a little past the edges so a small pan shows no gaps
-        var planes = (v.Planes ?? []).Where(p => p is { Length: 6 }).ToArray();
+        var planes = (v.Planes ?? []).Where(p => p is { Length: 6 }).Select(p => M(p).Concat(p[3..6]).ToArray()).ToArray();
 
         var highlight = new Dictionary<int, SceneRole>();
         foreach (var (nodes, role) in new[] { (v.Item1, SceneRole.Item1), (v.Item2, SceneRole.Item2) })
@@ -74,16 +99,16 @@ public static class ViewSceneBuilder
         double focus = double.MaxValue;
         for (int f = 0; f < fr.Count; f++)
         {
-            if (fr.Primitive[f] != 4 || fr.Geometry[f] < 0) continue;
+            if (fr.Primitive[f] != 4 || fr.Geometry[f] < 0 || hidden != null && hidden[f]) continue;
             int b = 6 * f;
             double cx = (box[b] + box[b + 3]) / 2, cy = (box[b + 1] + box[b + 4]) / 2, cz = (box[b + 2] + box[b + 5]) / 2;
             double hx = (box[b + 3] - box[b]) / 2, hy = (box[b + 4] - box[b + 1]) / 2, hz = (box[b + 5] - box[b + 2]) / 2;
             if (hx < 0 || hy < 0 || hz < 0 || double.IsNaN(cx)) continue;
             double rad = Math.Sqrt(hx * hx + hy * hy + hz * hz);
 
-            if (v.BoxMin is { Length: 3 } bmin && v.BoxMax is { Length: 3 } bmax &&
-                (box[b] > bmax[0] || box[b + 3] < bmin[0] || box[b + 1] > bmax[1] || box[b + 4] < bmin[1] || box[b + 2] > bmax[2] || box[b + 5] < bmin[2]))
-                continue;
+            if (bmin != null && bmax != null && !Meets(box, b, bmin, bmax)) continue;
+            bool item = highlight.ContainsKey(f);
+            if (!item && (v.ItemsOnly || amin != null && amax != null && !Meets(box, b, amin, amax))) continue;
             bool cut = false;
             foreach (var p in planes)
             {
@@ -94,7 +119,7 @@ public static class ViewSceneBuilder
             }
             if (cut) continue;
 
-            double ex = cx - v.Position[0], ey = cy - v.Position[1], ez = cz - v.Position[2];
+            double ex = cx - position[0], ey = cy - position[1], ez = cz - position[2];
             double z = ex * d[0] + ey * d[1] + ez * d[2];
             double x = ex * r[0] + ey * r[1] + ez * r[2];
             double y = ex * u[0] + ey * u[1] + ez * u[2];
@@ -112,7 +137,6 @@ public static class ViewSceneBuilder
                 if (Math.Abs(y) - rad * Math.Sqrt(1 + tanY * tanY) > Math.Max(z, 0) * tanY * Slack) continue;
                 size = z <= rad ? 1e9 : rad / (z * tanY);
             }
-            bool item = highlight.ContainsKey(f);
             st.InView++;
             if (!item && size < v.MinSize) continue;
             picked.Add((item ? double.MaxValue : size, f));
@@ -120,7 +144,7 @@ public static class ViewSceneBuilder
             // distance to the first object straight ahead, so orbiting turns around something sensible
             if (Math.Abs(x) <= hx + hy + hz && Math.Abs(y) <= hx + hy + hz)
             {
-                double t = RayBox(v.Position, d, box, b);
+                double t = RayBox(position, d, box, b);
                 if (t > 0 && t < focus) focus = t;
             }
         }
@@ -148,15 +172,15 @@ public static class ViewSceneBuilder
                 var key = (role, fr.Color[f], (int)Math.Round(opacity * 20));
                 if (!batches.TryGetValue(key, out var bt))
                     batches[key] = bt = new Batch { Role = role, Color = fr.Color[f], Opacity = opacity };
-                bt.Add(mesh, fr.Xform[f], o);
+                bt.Add(mesh, fr.Xform[f], o, 1 / fs);
                 int tris = mesh.Indices.Length / 3;
                 budget -= tris;
                 st.Triangles += tris;
                 if (role == SceneRole.Context) st.ContextFragments++; else st.ItemFragments++;
             }
         }
-        st.Focus = focus == double.MaxValue ? -1 : focus;
-        return SceneBuilder.Write(batches.Values.Select(b => (b.Role, b.Color, b.Opacity, b.Pos, b.Idx)), o, st);
+        st.Focus = focus == double.MaxValue ? -1 : focus / fs;
+        return SceneBuilder.Write(batches.Values.Select(b => (b.Role, b.Color, b.Opacity, b.Pos, b.Idx)), viewOrigin, st);
     }
 
     sealed class Batch
@@ -167,7 +191,7 @@ public static class ViewSceneBuilder
         public List<float> Pos = new();
         public List<int> Idx = new();
 
-        public void Add(Mesh mesh, Transform xf, double[] o)
+        public void Add(Mesh mesh, Transform xf, double[] o, double scale = 1)
         {
             int baseV = Pos.Count / 3;
             var p = mesh.Positions;
@@ -175,12 +199,16 @@ public static class ViewSceneBuilder
             for (int k = 0; k + 2 < p.Length; k += 3)
             {
                 xf.Apply(p[k], p[k + 1], p[k + 2], out var x, out var y, out var z);
-                Pos.Add((float)(x - o[0])); Pos.Add((float)(y - o[1])); Pos.Add((float)(z - o[2]));
+                Pos.Add((float)((x - o[0]) * scale)); Pos.Add((float)((y - o[1]) * scale)); Pos.Add((float)((z - o[2]) * scale));
             }
             Idx.EnsureCapacity(Idx.Count + mesh.Indices.Length);
             foreach (var i in mesh.Indices) Idx.Add(baseV + i);
         }
     }
+
+    /// <summary>Whether fragment box b reaches into the box min..max.</summary>
+    static bool Meets(double[] box, int b, double[] min, double[] max) =>
+        box[b] <= max[0] && box[b + 3] >= min[0] && box[b + 1] <= max[1] && box[b + 4] >= min[1] && box[b + 2] <= max[2] && box[b + 5] >= min[2];
 
     static double RayBox(double[] p, double[] d, double[] box, int b)
     {

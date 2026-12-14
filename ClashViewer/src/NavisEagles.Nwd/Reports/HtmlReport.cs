@@ -61,7 +61,7 @@ public static class HtmlReport
                 Dd(sb, "Found", ClashTable.Date(r.Found));
                 Dd(sb, "Assigned to", r.AssignedTo);
                 Dd(sb, "Approved by", r.ApprovedBy.Length > 0 ? $"{r.ApprovedBy} {ClashTable.Date(r.Approved)}" : "");
-                Dd(sb, "Clash point", $"{r.Point[0]:0.000}, {r.Point[1]:0.000}, {r.Point[2]:0.000} m");
+                Dd(sb, "Clash point", $"{ClashTable.M(r.Point[0], doc)}, {ClashTable.M(r.Point[1], doc)}, {ClashTable.M(r.Point[2], doc)} m");
                 sb.Append("</dl><div class=\"items\">");
                 Item(sb, "Item 1", "i1", i1);
                 Item(sb, "Item 2", "i2", i2);

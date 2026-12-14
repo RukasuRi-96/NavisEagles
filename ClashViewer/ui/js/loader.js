@@ -9,12 +9,14 @@ const FULL = 1600000;
 export class ViewLoader {
   /**
    * viewer: a Viewer3D. channel: a name for this view (a newer request cancels an older one on the
-   * same channel). extra(): section planes, box and clash to send with the camera.
+   * same channel). extra(): section planes, box and clash to send with the camera. endpoint: where
+   * to ask (the newer file of Compare has its own).
    */
-  constructor(viewer, channel, extra) {
+  constructor(viewer, channel, extra, endpoint = '/api/scene') {
     this.viewer = viewer;
     this.channel = channel;
     this.extra = extra;
+    this.endpoint = endpoint;
     this.token = 0;
     this.active = false;
     this.onScene = null;
@@ -29,11 +31,13 @@ export class ViewLoader {
 
   async load({ quick }) {
     const token = ++this.token;
-    const base = { ...this.viewer.cameraRequest(), ...this.extra(), channel: this.channel };
+    const extra = this.extra();
+    if (extra === null) { this.onBusy?.(false); return; }   // nothing to show yet
+    const base = { ...this.viewer.cameraRequest(), ...extra, channel: this.channel };
     this.onBusy?.(true);
     try {
       for (const budget of quick ? [QUICK, FULL] : [FULL]) {
-        const buf = await postBuffer('/api/scene', { ...base, budget });
+        const buf = await postBuffer(this.endpoint, { ...base, budget });
         // an empty answer: a newer request for this view replaced this one
         if (token !== this.token || !buf.byteLength) return;
         const scene = parseScene(buf);

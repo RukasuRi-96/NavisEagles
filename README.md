@@ -13,7 +13,8 @@ It is meant for engineers who receive clash-checked NWDs from consultants and ne
 |---|---|
 | **Clash tests** | Every test with its Selection A and B, tolerance, last run date and the count of clashes per status (New, Active, Reviewed, Approved, Resolved). Tests kept in folders (Navisworks 2027) are listed in their folders; click a folder to see all the clashes of its tests. |
 | **Clash results** | Name, status, distance, level, date found, approved by, assigned to and comments. Priority (High, Medium, Low, set on clash groups in Navisworks 2026 or later). Filter by status, assignee, model file, level and priority; search; sort; group by clash group, model file, assignee, level, priority, status or test; choose the columns and drag their edges to resize them. *All tests* lists every clash in the file together. |
-| **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours, with an optional section box around the clash. Orbit, pan, zoom and a see-through mode in both. **Several clashes together**: a whole clash group (or any heading of the list, or the clashes you pick) in one view, with a dot at each clash point. |
+| **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours. A section box in either view, which you can cut from any side. Orbit, pan, zoom and a see-through mode in both. **Several clashes together**: a whole clash group (or any heading of the list, or the clashes you pick) in one view, with a dot at each clash point. |
+| **Compare** | Add a newer NWD of the same models, and each clash of the report is checked against it: *Resolved*, *Still clashing*, *Under tolerance*, *Deleted* or *Not checked*. The older and newer models are shown side by side, moving together. |
 | **Viewpoints** | The viewpoints and folders saved in the NWD, each with its section planes, markups (clouds, arrows, lines, text) and comments, drawn as Navisworks draws them. You can look around and go back to the saved view. |
 | **Item details** | The model file each item comes from, its path in the selection tree and all its properties. For Revit items, it shows the **Element ID**, category, family, type, level, workset and **IFC GUID**. |
 | **Reports** | Excel (a summary sheet and a clash sheet), HTML with pictures, BCF 2.1 for Revit and other BIM tools, and CSV. By default a report holds the clashes the list shows, in its order. |
@@ -46,10 +47,33 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 - Fly with **W A S D** (forward, left, back, right) and **Q** / **E** (down, up); hold **Shift** to go faster, and drag with the mouse while flying to look around.
 - Click an object, the clash point or a clash dot to orbit around that spot (shown by a green dot). Zoom in, click what you want to check, then left-drag to orbit around it.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
+- **Section box:** choose a size under *Section box* (or press **B**) to cut the model to a box around the clash. *Adjust box* shows a blue handle on each face: drag one to move only that face.
+  *Top* and *Bottom* cut from the top down or the bottom up, and each face has − / + buttons that move it by the step you choose. *Reset* puts the box back to the size chosen.
 - In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).
   In the Navisworks view, the largest objects load first and smaller ones fill in when you stop moving.
   *Red / green* highlights the two items; *See-through* makes the rest transparent.
 - Press **F1** for the built-in help.
+
+### Checking whether a newer model fixes the clashes
+
+1. Open the NWD with the clash report, then click the **Compare** tab.
+2. Click *Choose newer NWD…* (or drag it onto the right-hand view): an NWD of the same models, saved later.
+   It can come from anyone, needs no clash tests of its own, and may be in other units or put together differently.
+3. Each clash gets a **Now** outcome, in the first column of the list. It takes a few seconds for a file with hundreds of clashes.
+
+| Now | Meaning |
+|---|---|
+| **Resolved** | The two items no longer meet in the newer file. |
+| **Still clashing** | They still overlap, or one is now inside the other. |
+| **Under tolerance** | They still meet, but by less than the test's tolerance, so the test would likely no longer report it. |
+| **Deleted** | An item is no longer in its model. |
+| **Not checked** | An item couldn't be found in the newer file (for example, a model it isn't in), or has no shape to compare. The details say why. |
+
+- Items are found in the newer file by their model file's name and their Revit Element ID, so the newer models must come from the same Revit files.
+- Click a clash: the left view shows the report's file, the right view the newer one, both with the two items in red and green and the same camera. Orbit, zoom, pan, fly and the section box act on both.
+  *See-through*, *Red / green*, *Around* and the Navisworks view (**V**) work in both.
+- Click a heading (a clash group, or *Group by: Now* and then *Resolved*) to see all its clashes in both views at once.
+- The chips above the list filter by outcome. *Export* to Excel or CSV adds the Now columns (the file name ends in "checked").
 
 ### Viewpoints and markups
 
@@ -80,6 +104,9 @@ If the program's folder can't be changed with your Windows account (for example 
 - Viewpoints: objects hidden in a viewpoint, and colour or transparency overrides saved with it, aren't applied yet. Section planes are; a viewpoint's own section *box* isn't read yet.
   Comments on viewpoints are read in the same layout as clash comments, but the test file had none, so they are untested.
 - Navisworks' *Grid Location* isn't shown yet; the level is.
+- **Compare** is Clash Viewer's own geometry check, not a Navisworks run. It looks only at the two items of each clash in the report, so it can't find new clashes.
+  It compares the newer items' shapes as drawn (Navisworks' own shapes can be a little finer). When an item has changed, it can't always tell how the clash was found in the first place, and says *Not checked*: look at it in the two views.
+  So far it has been tried on one pair of files (531 clashes, in metres and in feet).
 
 ## Command-line tool
 

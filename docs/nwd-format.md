@@ -89,14 +89,24 @@ An attribute is one of:
 - `0`: empty; its data is the next slot in the property section.
 - `1` then an id: a reference to an object read before. If that object is a property category, it belongs to this node.
 - An inline object, each starting with a name (`−1` for none) and two `u32`, then aligned to 8:
-  - `0x27`: a 3 × 4 matrix and a `u32`;
-  - `0x28`: a position *(appended files)*;
-  - `0x29`: a position and a rotation quaternion (models published from Autodesk Docs);
+  - `0x27`: a 3 × 4 matrix (12 `f64`) and a `u32`;
+  - `0x28`: a position (3 `f64`) *(appended files)*;
+  - `0x29`: a position and a rotation quaternion (7 `f64`) (models published from Autodesk Docs);
   - `0x1f`: a material, 14 `f64` (ambient, diffuse, specular and emissive colours, shininess, transparency) *(appended files)*.
 - `0xc8`: a material reference: a name, two `u32`, and a pointer to a material definition `0xb9` (see Geometry) *(appended files)*.
 - A property category (`0x56`, `0x42` or `0x4f`, laid out as in the property section) *(appended files)*.
   These are the object's own properties and do not take a slot of the property section.
   In the appended file, 31,424 objects keep their Revit properties (Element, Element ID, Level, Phase…) this way.
+
+Clash Viewer keeps the `0x27`, `0x28` and `0x29` values on their node (`Hierarchy.TransformsOf`) but doesn't apply them:
+the geometry section's own fragment transforms already place the objects. One set of objects in an appended test file
+(louvres) is still drawn about 20 m from where its clash points say it is; these node transforms may be the reason.
+
+**Repeated objects** *(Revit NWC exports)*: a child can be `1` then the id of a node read before, an object used more
+than once (a family's geometry shared by its instances). Navisworks numbers the tree's objects as if each use were a
+whole copy of that node's subtree, and clash items and geometry refer to those numbers, so Clash Viewer copies the
+subtree there. A copy shares the property slots and inline properties of the first occurrence and takes no slots of its
+own. Before this was read, every object after the first repeat pointed at the wrong item.
 
 ## Properties
 
@@ -131,7 +141,15 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   A material definition is either `[i32 −1] [JSON text] [u32]` or *(appended files)* `[JSON text] [i32 −1] [u32 n]`
   and n image files, each `[path] [u32] [u32]`.
   Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
-- A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, then the triangle corner list.
+- A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, the normals, then a
+  face header `(0, n, b, n)` for n faces of b bits each and the face data (`(n × b + 31) / 32` words):
+  - b = 3: the faces are triangles (models published from Autodesk Docs; the leading 0 may be missing).
+  - otherwise each face's b bits are its number of corners, packed from the high bit of each word: polygons, in models
+    exported from Revit as NWC. Clash Viewer splits them into triangles (a fan for 3 or 4 corners, else ear clipping).
+  - Then a corner count and the corner stream, with the same back-reference code. A count of 0 means the faces use the
+    wedges in order.
+  - A few NWC meshes have wedges naming a position past the stored ones; those faces are left out.
+
   See `MeshDecoder` in `GeometryStore.cs`. Meshes that fail to decode are drawn as boxes.
 
 ## Saved viewpoints (`Views/SavedViews.cs`)
@@ -153,3 +171,13 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   - Points are in the camera's view plane: x from −w/2 to w/2 and y from −h/2 to h/2, where h is the view's height at distance 1 (perspective) or in metres (orthographic) and w = h × aspect.
 - Then the comments: a `u32` count, each in the Clash Detective comment layout (author, text, time, status, id). The test file had no viewpoint comments, so this part is unconfirmed.
 - Not read yet: hidden objects, colour and transparency overrides, and a viewpoint's own section box.
+
+## Units
+
+No field giving the file's length unit has been found. Instead, every saved camera (clash
+viewpoints and saved viewpoints) carries the walk-through **avatar**: radius, height, eye height and step, as `f64`
+just after the camera. Navisworks' default avatar is 1.8 m tall, so the median height ÷ 1.8 gives the units per metre,
+snapped to metres, feet, inches, centimetres or millimetres when within × 1.25 (`NwdDocument.DetectUnits`).
+A file with no cameras is taken to be in metres.
+In a file in feet, clash distances, test tolerances, clash points and coordinates are all in feet; Clash Viewer shows
+them in metres. Revit property values are always in feet (see Properties).

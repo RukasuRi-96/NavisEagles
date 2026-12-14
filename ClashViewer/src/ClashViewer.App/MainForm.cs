@@ -189,6 +189,13 @@ public sealed class MainForm : Form
         Post(new { type = "opening" });
     }
 
+    void OpenAfter(string path)
+    {
+        lastFolder = Path.GetDirectoryName(path);
+        api.OpenAfter(path);
+        Post(new { type = "comparing" });
+    }
+
     void Post(object message)
     {
         if (web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, ViewerApi.JsonOptions));
@@ -271,6 +278,25 @@ public sealed class MainForm : Form
                 {
                     if (dlg.ShowDialog(this) == DialogResult.OK) Open(dlg.FileName);
                 }
+                break;
+            case "openAfter":
+                using (var dlg = new OpenFileDialog
+                {
+                    Title = "Open the newer Navisworks file to check the clashes against",
+                    Filter = "Navisworks files (*.nwd)|*.nwd|All files (*.*)|*.*",
+                    InitialDirectory = lastFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                })
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK) OpenAfter(dlg.FileName);
+                }
+                break;
+            case "openAfterPath" when path != null && File.Exists(path):
+                OpenAfter(path);
+                break;
+            case "dropAfter":
+                var afterFiles = e.AdditionalObjects?.OfType<CoreWebView2File>().Select(f => f.Path).ToList() ?? new();
+                var afterNwd = afterFiles.FirstOrDefault(f => f.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase)) ?? afterFiles.FirstOrDefault();
+                if (afterNwd != null) OpenAfter(afterNwd);
                 break;
             case "openPath" when path != null && File.Exists(path):
                 Open(path);

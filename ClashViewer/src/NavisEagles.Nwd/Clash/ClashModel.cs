@@ -17,6 +17,9 @@ public enum Projection { Perspective, Orthographic }
 /// </summary>
 public sealed record Viewpoint(double[] Position, double[] Rotation, double AspectRatio, double HeightField, double Near, double Far)
 {
+    /// <summary>Height of the walk-through avatar, in the file's units (1.8 m unless changed); 0 when not read.</summary>
+    public double AvatarHeight { get; init; }
+
     /// <summary>
     /// The file has no flag for this that we know of. Perspective cameras store an angle (under π)
     /// and automatic clipping distances whose ratio is large; orthographic ones store a height.
@@ -66,7 +69,8 @@ public sealed class ClashResult : ClashNode
     public int Id { get; set; }
     public ClashTest Test { get; set; } = null!;
     public ClashGroup? Group { get; set; }
-    public double Distance { get; init; }
+    /// <summary>Penetration (negative) or clearance distance, in metres.</summary>
+    public double Distance { get; set; }
     public required ClashItemRef Item1 { get; init; }
     public required ClashItemRef Item2 { get; init; }
     public required double[] Point { get; init; }
@@ -100,7 +104,8 @@ public sealed class ClashTest : ClashNode
 {
     public string SelectionA { get; init; } = "";
     public string SelectionB { get; init; } = "";
-    public double Tolerance { get; init; }
+    /// <summary>In metres.</summary>
+    public double Tolerance { get; set; }
     public uint TestType { get; init; }
     public DateTime? LastRun { get; init; }
     public uint TestStatus { get; init; }

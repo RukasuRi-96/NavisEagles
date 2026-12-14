@@ -305,3 +305,67 @@ tr.group:hover td { background: #eef3fa; }
 
 /* dragging in a 3D view never selects text */
 .viewer { user-select: none; -webkit-user-select: none; }
+
+/* the 3D views: one, or in Compare the clash report and the newer models side by side; the tools lie across both */
+.viewers { position: relative; flex: 0 0 58%; min-height: 160px; display: flex; gap: 3px; background: var(--line-strong); }
+.viewers > .viewer { flex: 1 1 0; min-width: 0; min-height: 0; }
+.viewers > .viewer[hidden] { display: none; }
+.viewer-caption { position: absolute; top: 0; left: 0; right: 0; height: 22px; padding: 3px 8px; font-size: 11px; color: #fff; background: rgba(31, 42, 55, .8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; z-index: 2; }
+.viewer-caption b { text-transform: uppercase; letter-spacing: .05em; }
+.viewer.after .viewer-caption { background: rgba(21, 101, 192, .88); }
+.viewers.compare .viewer-tools { top: 30px; }
+.after-empty { position: absolute; inset: 22px 0 0; display: grid; place-items: center; text-align: center; padding: 20px; background: rgba(247, 249, 251, .92); z-index: 3; }
+.after-empty > div { max-width: 300px; }
+.after-empty p { margin: 6px 0 12px; }
+.viewer.after.drop .after-empty, .viewer.after.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
+canvas.on-handle { cursor: grab; }
+
+/* Compare: the two files, and what became of the clashes */
+.workspace.compare { grid-template-columns: 220px minmax(380px, 0.9fr) minmax(560px, 1.7fr); grid-template-rows: auto minmax(0, 1fr); }
+.compare-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+.compare-bar[hidden] { display: none; }
+.slot { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 8px; border-radius: 6px; border: 1px dashed transparent; }
+.slot.after { border-color: var(--line-strong); }
+.slot.drop { border-color: var(--accent); background: var(--accent-soft); }
+.slot-tag { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #fff; background: #3c4a5a; border-radius: 4px; padding: 2px 6px; }
+.slot.after .slot-tag { background: var(--accent); }
+.slot-file { display: flex; flex-direction: column; min-width: 0; max-width: 320px; }
+.slot-file b, .slot-file small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slot-file small { color: var(--muted); font-size: 11px; }
+.slot-arrow { color: var(--muted); font-size: 18px; }
+.cmp-progress { display: flex; align-items: center; gap: 8px; }
+.cmp-progress .progress { width: 160px; margin: 0; }
+.cmp-progress[hidden] { display: none; }
+.cmp-counts { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
+.cmp-counts .warn { color: var(--active); font-size: 12px; }
+.now { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.now .dot, .chip .ndot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.n-Resolved { background: #2e7d32; } .n-Clashing { background: #d32f2f; } .n-UnderTolerance { background: #f9a825; }
+.n-Deleted { background: #7b8a99; } .n-NotChecked { background: #fff; box-shadow: inset 0 0 0 2px #7b8a99; } .n-Pending { background: #c9d2dc; }
+.now-box { margin: 8px 14px 4px; padding: 8px 10px; border-radius: 6px; background: #f6f8fb; border-left: 4px solid #7b8a99; }
+.now-box.Resolved { border-color: #2e7d32; } .now-box.Clashing { border-color: #d32f2f; } .now-box.UnderTolerance { border-color: #f9a825; }
+.now-box .now { font-weight: 600; }
+.now-box p { margin: 4px 0 0; }
+.after-item { margin: 4px 14px 10px; padding: 6px 10px; border-radius: 6px; background: #f6f8fb; }
+
+/* section box: each face on its own */
+.box-panel { position: absolute; top: 44px; right: 8px; z-index: 6; width: 262px; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 6px 20px rgba(20, 30, 45, .18); padding: 8px 10px; font-size: 12px; }
+.box-panel[hidden] { display: none; }
+.bp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.bp-head .link-btn { margin-left: auto; }
+.bp-close { border: 0; background: none; font-size: 17px; line-height: 1; cursor: pointer; color: var(--muted); padding: 0 2px; }
+.bp-slider { display: grid; grid-template-columns: 46px 1fr 64px; align-items: center; gap: 6px; margin: 2px 0; }
+.bp-slider input { width: 100%; }
+.bp-slider output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.bp-faces { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 3px 6px; align-items: center; margin: 8px 0 6px; }
+.bp-faces span { color: var(--muted); }
+.bp-faces .pm { display: inline-flex; gap: 2px; }
+.bp-faces button { width: 24px; height: 22px; border: 1px solid var(--line-strong); background: #fff; border-radius: 4px; cursor: pointer; font-weight: 600; padding: 0; }
+.bp-faces button:hover { border-color: var(--accent); background: var(--accent-soft); }
+.bp-step select { font-size: 12px; }
+.box-panel p { margin: 6px 0 0; }
+body.drop-hint.drop-after::after { content: "Drop it on the After view to check the clashes against it, or anywhere else to open it as the clash report"; background: rgba(227, 238, 251, .3); place-items: start center; padding-top: 80px; font-size: 15px; pointer-events: none; }
+.multi-list.with-now li { grid-template-columns: 14px 64px 62px 118px minmax(0, 1fr); }
+/* Compare: each view is half as wide, so its status sits above the legend instead of beside it */
+.viewers.compare .viewer-status { right: auto; left: 10px; bottom: 36px; max-width: calc(100% - 20px); }
+.viewers.compare .viewer.after .viewer-status { bottom: 8px; }

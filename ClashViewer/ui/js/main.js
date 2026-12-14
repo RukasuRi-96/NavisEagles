@@ -5,6 +5,17 @@ import { ViewsScreen } from './views.js';
 import { UpdateDialog } from './update.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
+// what became of a clash in the newer file (Compare)
+const NOW = ['Resolved', 'UnderTolerance', 'Clashing', 'Deleted', 'NotChecked', 'Pending'];
+const NOW_LABEL = { Resolved: 'Resolved', Clashing: 'Still clashing', UnderTolerance: 'Under tolerance', Deleted: 'Deleted', NotChecked: 'Not checked', Pending: 'Checking…' };
+const NOW_TIP = {
+  Resolved: 'The two items no longer touch in the newer file',
+  Clashing: 'The two items still overlap in the newer file',
+  UnderTolerance: "The items still meet, but by less than the test's tolerance: the test would likely no longer report it",
+  Deleted: 'An item is no longer in its model',
+  NotChecked: 'Could not be checked: see the clash details',
+  Pending: 'Not checked yet',
+};
 const ALL = -1;
 const FOLDER = -2;   // a test folder (Navisworks 2027) is shown: state.folder holds its path
 // the list shows clashes of more than one test
@@ -64,11 +75,41 @@ const state = {
   pivotSet: false,
   // see-through, for one clash and for several shown together (where the items are often inside the building)
   ghost: { one: false, many: true },
+  // Compare: the newer file, and what became of each clash in it
+  compare: {
+    status: null,           // the last /api/compare/status
+    results: new Map(),     // clash id → its outcome
+    details: new Map(),     // clash id → the items found in the newer file
+    nowOn: new Set(NOW),    // the outcomes the list shows
+  },
+  // the section box (model coordinates) or null; boxBase: the box chosen in Section box, for Reset
+  box: null,
+  boxBase: null,
+  boxEdit: false,
+  boxRange: null,           // the range of the Top and Bottom sliders
+  markerRadius: 0.05,       // the size of the clash point's dot
 };
+
+const comparing = () => state.screen === 'compare';
+// the clash list and its 3D view are on screen (Clashes, or Compare)
+const onClashScreen = () => state.screen === 'clashes' || state.screen === 'compare';
+// model units per metre (3.28 in a file in feet)
+const units = () => state.doc?.unitsPerMetre || 1;
+const compareState = () => state.compare.status?.state || 'none';
+// a newer file is open (or opening) in Compare
+const hasAfter = () => comparing() && compareState() !== 'none';
+// the clashes can be looked at in the newer file (it is open and lined up)
+const afterReady = () => compareState() === 'ready' || compareState() === 'checking';
+function nowOf(r) {
+  const c = state.compare.results.get(r.id);
+  return c ? c.status : compareState() === 'ready' ? 'NotChecked' : 'Pending';
+}
 
 let viewer = null;
 let navLoader = null;
 let views = null;
+let afterViewer = null;   // Compare: the newer file, next to the clash report
+let afterLoader = null;
 
 // ---------- helpers ----------
 
@@ -129,21 +170,47 @@ function show(screen) {
 }
 
 function setScreen(name) {
+  const was = state.screen;
   state.screen = name;
   for (const b of document.querySelectorAll('#modes button')) b.setAttribute('aria-selected', String(b.dataset.mode === name));
   if (!state.doc) return;
-  $('workspace').hidden = name !== 'clashes';
+  $('workspace').hidden = name === 'views';
   $('viewsWorkspace').hidden = name !== 'views';
+  setCompareLayout(name === 'compare');
   if (name === 'views') {
     navLoader?.stop();
+    afterLoader?.stop();
     views.show().catch((e) => toast(e.message, 5000));
   } else {
     views.hide();
     viewer?.resize();
+    // the Now column and filter are only in Compare
+    if ((was === 'compare') !== (name === 'compare') && state.results.length) { renderFilters(); renderTable(); }
     if (isMulti()) showMulti();
     else if (state.viewMode === 'navis' && state.current) showNavisworksView();
+    else syncAfter();
   }
   renderLabels();
+}
+
+/** Compare: the two files above the lists, and the newer file's 3D view next to the clash report's. */
+function setCompareLayout(on) {
+  $('workspace').classList.toggle('compare', on);
+  $('compareBar').hidden = !on;
+  $('viewers').classList.toggle('compare', on);
+  $('viewerAfter').hidden = !on;
+  $('beforeCaption').hidden = !on;
+  $('groupNow').hidden = !on;
+  if (on) {
+    ensureAfterViewer();
+    renderCompareBar();
+    pollCompare();
+  } else {
+    afterLoader?.stop();
+    afterViewer?.clear();
+    afterViewer?.render();
+  }
+  placeBoxPanel();
 }
 
 async function pollStatus() {
@@ -191,6 +258,11 @@ async function showRecent() {
 async function loadDoc() {
   const doc = await api.getJson('/api/doc');
   state.doc = doc;
+  Viewer3D.unit = doc.unitsPerMetre || 1;
+  // a newer file stays open: its clashes are checked again against this report
+  state.compare.results.clear();
+  state.compare.details.clear();
+  setBox(null);
   state.details.clear();
   resetPick();
   state.selectedId = null;
@@ -212,8 +284,11 @@ async function loadDoc() {
   show('workspace');
   if (!viewer) initViewer();
   navLoader.stop();
+  afterLoader?.stop();
   viewer.clear();
   viewer.render();
+  afterViewer?.clear();
+  afterViewer?.render();
   await views.reset(doc.views);
   setScreen(state.screen);
   renderTests();
@@ -393,10 +468,15 @@ function renderFilters() {
   fillSelect($('fLevel'), 'Level', rs.map((r) => r.level || ''), state.filters.level);
   fillSelect($('fPriority'), 'Priority', rs.map((r) => r.priority || ''), state.filters.priority, priorityOrder);
   for (const [k, id] of FILTERS) state.filters[k] = $(id).value;
-  $('groupBy').value = state.groupBy;
+  $('groupBy').value = groupKey();
+  renderNowChips();
 }
 
+// grouped by Now only in Compare (the clash group elsewhere)
+const groupKey = () => (state.groupBy === 'now' && !comparing() ? 'group' : state.groupBy);
+
 const COLUMNS = [
+  { key: 'now', label: 'Now', width: 118, compare: true, sort: (r) => NOW.indexOf(nowOf(r)) },
   { key: 'status', label: 'Status', width: 84, sort: (r) => STATUSES.indexOf(r.status) },
   { key: 'name', label: 'Clash', width: 92, sort: (r) => r.name },
   { key: 'test', label: 'Test', width: 150, sort: (r) => (r.folder ? `${r.folder} / ${r.test}` : r.test) },
@@ -433,6 +513,7 @@ const GROUPS = {
   level: { label: (r) => r.level || '(no level)' },
   priority: { label: (r) => r.priority || '(no priority)', order: (a, b) => priorityOrder(a === '(no priority)' ? '' : a, b === '(no priority)' ? '' : b) },
   status: { label: (r) => r.status, order: (a, b) => STATUSES.indexOf(a) - STATUSES.indexOf(b) },
+  now: { label: (r) => NOW_LABEL[nowOf(r)], order: (a, b) => NOW.findIndex((k) => NOW_LABEL[k] === a) - NOW.findIndex((k) => NOW_LABEL[k] === b) },
   test: { label: (r) => testLabel(r) },
   none: { label: () => null },
 };
@@ -458,8 +539,10 @@ function testFolderLabel(r) {
 const testLabel = (r) => (testFolderLabel(r) ? `${testFolderLabel(r)} / ${r.test}` : r.test);
 
 function shownColumns() {
-  const cols = COLUMNS.filter((c) => state.columns.has(c.key));
+  const cols = COLUMNS.filter((c) => !c.compare && state.columns.has(c.key));
   if (multiTest() && !state.columns.has('test')) cols.splice(Math.min(2, cols.length), 0, COLUMNS.find((c) => c.key === 'test'));
+  // Compare: what became of each clash comes first
+  if (hasAfter()) cols.unshift(COLUMNS.find((c) => c.key === 'now'));
   return cols;
 }
 
@@ -482,7 +565,8 @@ function naturalCompare(a, b) {
 function matches(r, q) {
   if (!q) return true;
   const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.description, r.status, r.customStatus, r.groupStatus, r.priority, r.test, r.folder,
-    ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid])]
+    ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid]),
+    hasAfter() ? NOW_LABEL[nowOf(r)] : '']
     .join(' ').toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
@@ -490,7 +574,9 @@ function matches(r, q) {
 function filteredRows() {
   const q = state.search.trim().toLowerCase();
   const f = state.filters;
+  const now = hasAfter() && state.compare.nowOn.size < NOW.length;
   return state.results.filter((r) => state.statusOn.has(r.status)
+    && (!now || state.compare.nowOn.has(nowOf(r)))
     && (!f.assigned || (r.assignedTo || '') === filterValue(f.assigned))
     && (!f.file || r.item1.model === filterValue(f.file) || r.item2.model === filterValue(f.file))
     && (!f.level || (r.level || '') === filterValue(f.level))
@@ -499,12 +585,14 @@ function filteredRows() {
 }
 
 function filtersActive() {
-  return !!(state.filters.assigned || state.filters.file || state.filters.level || state.filters.priority || state.search.trim() || state.statusOn.size < STATUSES.length);
+  return !!(state.filters.assigned || state.filters.file || state.filters.level || state.filters.priority || state.search.trim() || state.statusOn.size < STATUSES.length
+    || (hasAfter() && state.compare.nowOn.size < NOW.length));
 }
 
 function renderTable() {
   let rows = filteredRows();
-  const grouping = GROUPS[state.groupBy] || GROUPS.group;
+  const gb = groupKey();
+  const grouping = GROUPS[gb] || GROUPS.group;
   if (state.sort.key) {
     const c = COLUMNS.find((x) => x.key === state.sort.key);
     rows = rows.slice().sort((a, b) => columnCompare(c.sort(a), c.sort(b), state.sort.desc));
@@ -525,9 +613,9 @@ function renderTable() {
     }
   }
   let order = [...groups.keys()];
-  if (state.groupBy !== 'group' && state.groupBy !== 'none') {
+  if (gb !== 'group' && gb !== 'none') {
     order.sort((a, b) => (grouping.order ? grouping.order(groups.get(a).name, groups.get(b).name) : naturalCompare(groups.get(a).name, groups.get(b).name)));
-  } else if (state.groupBy === 'group' && state.groupsFirst) {
+  } else if (gb === 'group' && state.groupsFirst) {
     // the clash groups, then the clashes in no group (each in the order of the list)
     order = [...order.filter((k) => groups.get(k).name != null), ...order.filter((k) => groups.get(k).name == null)];
   }
@@ -541,7 +629,7 @@ function renderTable() {
     const g = groups.get(key);
     if (g.name != null) {
       const open = g.list.filter((r) => r.status === 'New' || r.status === 'Active').length;
-      const clashGroup = state.groupBy === 'group';
+      const clashGroup = gb === 'group';
       visible.push({ kind: 'group', name: g.name, count: g.list.length, open, status: clashGroup ? g.list[0].groupStatus : '', priority: clashGroup ? g.list[0].priority : '' });
       state.groupIds.set(g.name, [...new Set(g.list.map((r) => r.id))]);
     }
@@ -563,6 +651,11 @@ function renderTable() {
   const own = (it, file) => (file != null && (it.model || NO_FILE) === file ? ' this-file' : '');
   const itemCell = (it, file) => `<td class="item-cell${own(it, file)}" title="${esc(`${it.label}\n${it.category}\n${it.model}`)}"><div>${esc(itemShort(it))}${it.elementId ? ` <span class="eid">${esc(it.elementId)}</span>` : ''}</div><small>${esc(it.model)}</small></td>`;
   const CELLS = {
+    now: (r) => {
+      const n = nowOf(r);
+      const c = state.compare.results.get(r.id);
+      return `<td title="${esc(c?.note || NOW_TIP[n])}"><span class="now"><span class="dot n-${n}"></span>${NOW_LABEL[n]}</span></td>`;
+    },
     status: (r) => `<td title="${esc(customStatus(r) ? `${r.status} · ${customStatus(r)}` : r.status)}"><span class="status"><span class="dot s-${r.status}"></span>${r.status}</span>${customStatus(r) ? ` <span class="custom-status">${esc(customStatus(r))}</span>` : ''}</td>`,
     name: (r) => `<td title="${esc(r.name)}">${esc(r.name)}${r.comments ? ' <span title="Has comments">💬</span>' : ''}</td>`,
     test: (r) => {
@@ -611,7 +704,7 @@ function renderFoldButton() {
   b.textContent = fold ? '▸ Fold all' : '▾ Unfold all';
   b.title = fold ? 'Fold every heading, to see just the headings' : 'Unfold every heading';
   b.dataset.fold = fold ? '1' : '';
-  $('groupsFirstLabel').hidden = state.groupBy !== 'group';
+  $('groupsFirstLabel').hidden = groupKey() !== 'group';
 }
 
 const colWidth = (c) => state.colWidths[c.key] || c.width;
@@ -675,7 +768,7 @@ function resetColumnWidths() {
 function renderColumnMenu() {
   // the clash name is always shown, and so is the test when all tests are listed together
   const fixed = (k) => k === 'name' || (k === 'test' && multiTest());
-  $('columnList').innerHTML = COLUMNS.map((c) => `<label class="menu-check"${fixed(c.key) && c.key === 'test' ? ' title="Always shown for All tests"' : ''}><input type="checkbox" data-col="${c.key}"${state.columns.has(c.key) || fixed(c.key) ? ' checked' : ''}${fixed(c.key) ? ' disabled' : ''}> ${esc(c.label)}</label>`).join('');
+  $('columnList').innerHTML = COLUMNS.filter((c) => !c.compare).map((c) => `<label class="menu-check"${fixed(c.key) && c.key === 'test' ? ' title="Always shown for All tests"' : ''}><input type="checkbox" data-col="${c.key}"${state.columns.has(c.key) || fixed(c.key) ? ' checked' : ''}${fixed(c.key) ? ' disabled' : ''}> ${esc(c.label)}</label>`).join('');
 }
 
 function clearFilters() {
@@ -683,6 +776,7 @@ function clearFilters() {
   state.search = '';
   $('resultFilter').value = '';
   state.statusOn = new Set(STATUSES);
+  state.compare.nowOn = new Set(NOW);
   renderChips();
   renderFilters();
   renderTable();
@@ -697,6 +791,8 @@ function clearSelection() {
   navLoader?.stop();
   viewer?.clear();
   viewer?.render();
+  setBox(null);
+  syncAfter();
 }
 
 // ---------- the 3D view of one clash ----------
@@ -704,14 +800,11 @@ function clearSelection() {
 function initViewer() {
   viewer = new Viewer3D($('canvas3d'));
   navLoader = new ViewLoader(viewer, 'clash', () => {
-    if (isMulti()) {
-      const box = multiBox();
-      return { clashes: state.picked, boxMin: box?.min, boxMax: box?.max };
-    }
+    const box = { boxMin: state.box?.min, boxMax: state.box?.max };
+    if (isMulti()) return { clashes: state.picked, ...box };
     const d = state.current;
     if (!d) return {};
-    const box = sectionBox(d);
-    return { clash: d.summary.id, boxMin: box?.min, boxMax: box?.max };
+    return { clash: d.summary.id, ...box };
   });
   navLoader.onScene = (scene, full) => {
     const n = isMulti() ? `${state.picked.length} clashes together · ` : '';
@@ -724,14 +817,15 @@ function initViewer() {
   views = new ViewsScreen({ toast });
   updateModeButtons();
   viewer.on('render', renderLabels);
-  bindMarkerPicking();
+  bindMarkerPicking(viewer, $('canvas3d'), $('markerTip'));
+  bindBoxEvents(viewer);
   window.__viewer = viewer;   // for the built-in self-test and browser checks
   window.__views = views;
 }
 
-function sectionBox(d) {
-  const m = Number($('sectionBox').value);
-  if (!(m > 0)) return null;
+/** A box around one clash: its two items and its point, this far (metres) around them. */
+function sectionBox(d, metres) {
+  const m = metres * units();
   const min = [0, 1, 2].map((k) => Math.min(d.boxMin[k], d.point[k]) - m);
   const max = [0, 1, 2].map((k) => Math.max(d.boxMax[k], d.point[k]) + m);
   return { min, max };
@@ -741,7 +835,9 @@ function applyViewOptions() {
   const navis = state.viewMode === 'navis';
   const ghost = state.ghost[isMulti() ? 'many' : 'one'];
   $('ghostContext').checked = ghost;
-  viewer.setOptions({ ghost, highlight: $('highlightItems').checked, colours: navis });
+  const opts = { ghost, highlight: $('highlightItems').checked, colours: navis };
+  viewer.setOptions(opts);
+  afterViewer?.setOptions(opts);
   $('legend').hidden = !$('highlightItems').checked;
 }
 
@@ -751,7 +847,6 @@ function updateModeButtons() {
   $('btnSavedView').setAttribute('aria-pressed', String(navis));
   const multi = isMulti();
   $('aroundTool').hidden = navis || multi;
-  $('boxTool').hidden = !navis && !multi;
   $('btnFit').textContent = multi ? 'Fit all' : 'Fit items';
   $('btnFit').title = multi ? 'Zoom to all the clashes shown (F)' : 'Zoom to the two items (F)';
   $('legendDots').hidden = !multi;
@@ -778,7 +873,7 @@ async function selectResult(id, scroll = true, pos = null) {
   for (const tr of document.querySelectorAll('#resultsBody tr.row')) {
     const on = Number(tr.dataset.id) === id;
     tr.classList.toggle('selected', on);
-    if (on && scroll && !scrolled && (pos == null || Number(tr.dataset.pos) === pos)) { tr.scrollIntoView({ block: 'nearest' }); scrolled = true; }
+    if (on && scroll && !scrolled && (pos == null || Number(tr.dataset.pos) === pos)) { revealRow(tr); scrolled = true; }
   }
   const token = ++selectResult.token;
   $('viewerMsg').hidden = true;
@@ -790,8 +885,9 @@ async function selectResult(id, scroll = true, pos = null) {
     }
     if (token !== selectResult.token) return;
     state.current = detail;
+    resetBox();
     renderDetails(detail);
-    if (state.screen !== 'clashes') return;
+    if (!onClashScreen()) return;
     if (state.viewMode === 'navis') await showNavisworksView();
     else await showClashScene();
   } catch (e) {
@@ -822,8 +918,11 @@ async function showClashScene() {
     const scene = parseScene(buf);
     viewer.clear();
     viewer.setScene(scene);
-    viewer.marker(d.point, markerSize());
+    state.markerRadius = markerSize();
+    viewer.marker(d.point, state.markerRadius);
     viewer.setCamera(clashCameras(viewer, d).focus);
+    viewer.setSections([], state.box);
+    syncAfter();
     if (!scene.batches.some((b) => b.role !== 0)) { $('viewerMsg').textContent = 'The geometry of these two items could not be found in the file.'; $('viewerMsg').hidden = false; }
   } catch (e) {
     if (token === showClashScene.token) { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; }
@@ -835,8 +934,9 @@ showClashScene.token = 0;
 
 function markerSize() {
   const box = viewer.itemsBox();
-  const s = box.isEmpty() ? 1 : box.getSize(box.min.clone()).length();
-  return Math.min(0.08, Math.max(0.02, s * 0.01));
+  const u = units();
+  const s = box.isEmpty() ? u : box.getSize(box.min.clone()).length();
+  return Math.min(0.08 * u, Math.max(0.02 * u, s * 0.01));
 }
 
 /** Navisworks view: the saved camera, the whole model in its own colours, and an optional section box. */
@@ -850,13 +950,16 @@ async function showNavisworksView() {
   const cams = clashCameras(viewer, d);
   const cam = cams.saved || { ...cams.focus, fov: Math.PI / 3 };
   viewer.setCamera(cam);
-  const box = sectionBox(d);
+  const box = state.box;
   viewer.setSections([], box);
-  const size = cam.orthographic ? cam.height * 0.006 : 0.05;
-  viewer.marker(d.point, Math.min(0.3, Math.max(0.03, size)));
+  const u = units();
+  const size = cam.orthographic ? cam.height * 0.006 : 0.05 * u;
+  state.markerRadius = Math.min(0.3 * u, Math.max(0.03 * u, size));
+  viewer.marker(d.point, state.markerRadius);
   state.pivotSet = !!box;
   if (box) withoutReload(() => viewer.fitModelBox(box));
   if (!cams.saved) toast('This clash has no saved Navisworks viewpoint; showing it from the side.');
+  syncAfter();
   await navLoader.start();
 }
 
@@ -870,6 +973,7 @@ function withoutReload(fn) {
 function fitItems() {
   if (isMulti()) {
     withoutReload(() => viewer.setCamera(viewer.overviewCamera(pickedRows().map((r) => r.point))));
+    followBefore();
     navLoader.load({ quick: false });
     return;
   }
@@ -885,6 +989,9 @@ function fitItems() {
 // ---------- several clashes shown together ----------
 
 const STATUS_COLORS = { New: '#d32f2f', Active: '#ef6c00', Reviewed: '#1976d2', Approved: '#2e7d32', Resolved: '#7b8a99' };
+const NOW_COLORS = { Resolved: '#2e7d32', Clashing: '#d32f2f', UnderTolerance: '#f9a825', Deleted: '#7b8a99', NotChecked: '#ffffff', Pending: '#c9d2dc' };
+// a clash's dot: coloured by its status, or in Compare by what became of it
+const markerColor = (r) => (hasAfter() ? NOW_COLORS[nowOf(r)] : STATUS_COLORS[r.status]) || '#ffd600';
 const MAX_LABELS = 60;   // more clashes than this: only the one picked out is named in the 3D view
 const isMulti = () => state.picked.length > 1;
 const pickedRows = () => state.picked.map((id) => state.byId.get(id)).filter(Boolean);
@@ -928,7 +1035,8 @@ function pickClashes(ids, { focus = null, label = '' } = {}) {
   renderMultiDetails();
   updateModeButtons();
   applyViewOptions();
-  if (state.screen === 'clashes') showMulti();
+  resetBox();
+  if (onClashScreen()) showMulti();
 }
 
 function pickAllShown() {
@@ -946,6 +1054,14 @@ function openAlone(id) {
   selectResult(id, true, pos >= 0 ? pos : null);
 }
 
+/** Scroll the list up or down to a row, but not sideways (a list wider than its pane stays where it was). */
+function revealRow(tr) {
+  const wrap = $('tableWrap');
+  const left = wrap.scrollLeft;
+  tr.scrollIntoView({ block: 'nearest' });
+  wrap.scrollLeft = left;
+}
+
 function markRows(scroll) {
   let scrolled = false;
   for (const tr of document.querySelectorAll('#resultsBody tr.row')) {
@@ -953,7 +1069,7 @@ function markRows(scroll) {
     const on = id === state.selectedId;
     tr.classList.toggle('selected', on);
     tr.classList.toggle('picked', state.pickedSet.has(id));
-    if (on && scroll && !scrolled) { tr.scrollIntoView({ block: 'nearest' }); scrolled = true; }
+    if (on && scroll && !scrolled) { revealRow(tr); scrolled = true; }
   }
 }
 
@@ -968,15 +1084,16 @@ function focusPicked(id, scroll = true) {
     if (on && scroll) li.scrollIntoView({ block: 'nearest' });
   }
   viewer.setMarkerFocus(state.picked.indexOf(id));
+  afterViewer?.setMarkerFocus(state.picked.indexOf(id));
   // and turn around it from now on
   const r = state.byId.get(id);
-  if (r && state.screen === 'clashes') viewer.setPivot(r.point);
+  if (r && onClashScreen()) viewer.setPivot(r.point);
+  if (comparing()) renderDetailsNow();
 }
 
-/** A box around all the clashes shown, the size the Section box tool asks for; null when it is off. */
-function multiBox() {
-  const m = Number($('sectionBox').value);
-  if (!(m > 0)) return null;
+/** A box around all the clashes shown, this far (metres) around their points. */
+function multiBox(metres) {
+  const m = metres * units();
   const pts = pickedRows().map((r) => r.point);
   return {
     min: [0, 1, 2].map((k) => pts.reduce((a, p) => Math.min(a, p[k]), Infinity) - m),
@@ -993,23 +1110,26 @@ async function showMulti() {
   viewer.clear();
   const rows = pickedRows();
   viewer.setCamera(viewer.overviewCamera(rows.map((r) => r.point)));
-  viewer.setSections([], multiBox());
-  viewer.setMarkers(rows.map((r) => ({ point: r.point, color: STATUS_COLORS[r.status] || '#ffd600' })), state.picked.indexOf(state.selectedId));
+  viewer.setSections([], state.box);
+  viewer.setMarkers(rows.map((r) => ({ point: r.point, color: markerColor(r) })), state.picked.indexOf(state.selectedId));
   state.pivotSet = true;   // orbit around the middle of the clashes
+  syncAfter();
   await navLoader.start();
 }
 
 function renderMultiDetails() {
   const rows = pickedRows();
   const counts = STATUSES.map((s) => [s, rows.filter((r) => r.status === s).length]).filter(([, n]) => n);
+  const nows = hasAfter() ? NOW.map((k) => [k, rows.filter((r) => nowOf(r) === k).length]).filter(([, n]) => n) : [];
   $('tabBody').innerHTML = `<div class="multi-head">
       <div class="multi-title"><b>${rows.length} clashes shown together</b>${state.pickLabel ? ` <span class="muted">· ${esc(state.pickLabel)}</span>` : ''}
         <button class="btn small-btn" id="btnBackToOne" title="Show only the clash picked out (Esc)">Back to one clash</button></div>
       <div class="multi-counts">${counts.map(([s, n]) => `<span class="status"><span class="dot s-${s}"></span>${s} ${n}</span>`).join('')}</div>
-      <div class="muted small">Each dot in the 3D view is a clash point, coloured by its status. Click a dot or a clash below to pick it out (↑ / ↓ step through them); the view then turns around the dot clicked. Double-click, or press Enter, to open it on its own.</div>
+      ${nows.length ? `<div class="multi-counts">Now: ${nows.map(([k, n]) => `<span class="now"><span class="dot n-${k}"></span>${NOW_LABEL[k]} ${n}</span>`).join('')}</div>` : ''}
+      <div class="muted small">Each dot in the 3D view is a clash point, coloured by ${hasAfter() ? 'what became of it in the newer file' : 'its status'}. Click a dot or a clash below to pick it out (↑ / ↓ step through them); the view then turns around the dot clicked. Double-click, or press Enter, to open it on its own.</div>
     </div>
-    <ol class="multi-list" id="multiList">${rows.map((r) => `<li data-id="${r.id}"${r.id === state.selectedId ? ' class="focus"' : ''}>
-      <span class="dot s-${r.status}" title="${r.status}"></span><b>${esc(r.name)}</b><span class="num">${mm(r.distance)}</span>
+    <ol class="multi-list${hasAfter() ? ' with-now' : ''}" id="multiList">${rows.map((r) => `<li data-id="${r.id}"${r.id === state.selectedId ? ' class="focus"' : ''}>
+      <span class="dot s-${r.status}" title="${r.status}"></span><b>${esc(r.name)}</b><span class="num">${mm(r.distance)}</span>${hasAfter() ? `<span class="now" title="${esc(state.compare.results.get(r.id)?.note || '')}"><span class="dot n-${nowOf(r)}"></span>${NOW_LABEL[nowOf(r)]}</span>` : ''}
       <span class="ml-items" title="${esc(`${r.item1.label}\n${r.item2.label}`)}">${esc(itemShort(r.item1))} ↔ ${esc(itemShort(r.item2))}</span>
       <span class="ml-where muted">${esc([r.group, multiTest() ? testLabel(r) : ''].filter(Boolean).join(' · '))}</span></li>`).join('')}</ol>`;
 }
@@ -1019,7 +1139,7 @@ function renderLabels() {
   const el = $('markerLabels');
   const list = viewer?.markerList || [];
   const fi = state.picked.indexOf(state.selectedId);
-  const show = !isMulti() || state.screen !== 'clashes' || !list.length ? []
+  const show = !isMulti() || !onClashScreen() || !list.length ? []
     : list.length <= MAX_LABELS ? list.map((_, i) => i) : fi >= 0 ? [fi] : [];
   const key = show.join(',');
   if (el.dataset.key !== key) {
@@ -1047,20 +1167,19 @@ function renderLabels() {
   }
 }
 
-function hideTip() { $('markerTip').hidden = true; }
+function hideTip() { $('markerTip').hidden = true; $('markerTipAfter').hidden = true; }
 
 /**
  * Clicking a dot picks that clash out (and the view then turns around it: see Viewer3D.click);
- * double-clicking opens it on its own; hovering names it.
+ * double-clicking opens it on its own; hovering names it. (Both views of Compare.)
  */
-function bindMarkerPicking() {
-  const canvas = $('canvas3d');
+function bindMarkerPicking(v, canvas, tip) {
   let frame = 0;
   const at = (e) => {
     const r = canvas.getBoundingClientRect();
-    return viewer.pickMarker(e.clientX - r.left, e.clientY - r.top);
+    return v.pickMarker(e.clientX - r.left, e.clientY - r.top);
   };
-  viewer.on('markerclick', (i) => { if (isMulti()) focusPicked(state.picked[i]); });
+  v.on('markerclick', (i) => { if (isMulti()) focusPicked(state.picked[i]); });
   canvas.addEventListener('pointerdown', hideTip);
   canvas.addEventListener('dblclick', (e) => {
     if (!isMulti()) return;
@@ -1075,9 +1194,10 @@ function bindMarkerPicking() {
       const i = at(e);
       const r = i >= 0 ? state.byId.get(state.picked[i]) : null;
       canvas.style.cursor = r ? 'pointer' : '';
-      const tip = $('markerTip');
       if (!r) { tip.hidden = true; return; }
+      const n = hasAfter() ? nowOf(r) : null;
       tip.innerHTML = `<b>${esc(r.name)}</b> <span class="status"><span class="dot s-${r.status}"></span>${r.status}</span> ${mm(r.distance)}
+        ${n ? `<div><span class="now"><span class="dot n-${n}"></span>Now: ${NOW_LABEL[n]}</span></div>` : ''}
         <div>${esc(itemShort(r.item1))} ↔ ${esc(itemShort(r.item2))}</div>
         <div class="muted">${esc([r.group, testLabel(r)].filter(Boolean).join(' · '))}</div>`;
       const box = canvas.getBoundingClientRect();
@@ -1119,10 +1239,11 @@ function renderDetails(d) {
       ${kv('Assigned to', s.assignedTo)}
       ${kv('Approved by', s.approvedBy ? `${s.approvedBy} ${date(d.approved)}` : '')}
       ${kv('Resolved', date(d.resolved))}
-      ${kv('Clash point', d.point.map((v) => v.toFixed(3)).join(', ') + ' m')}
+      ${kv('Clash point', d.point.map((v) => (v / units()).toFixed(3)).join(', ') + ' m')}
       ${kv('Test', s.folder ? `${s.folder} / ${d.test.name}` : d.test.name)}
     </dl>
     <div class="items-brief">${brief(s.item1, 'i1')}${brief(s.item2, 'i2')}</div>`;
+    if (hasAfter()) html = nowHtml(s.id) + html;
     if (d.comments.length) {
       html += `<div class="section-title">Comments</div><ul class="comments">${d.comments.map((c) =>
         `<li><b>${esc(c.author)}</b> <span class="muted small">${date(c.time)}</span><br>${esc(c.body)}</li>`).join('')}</ul>`;
@@ -1130,7 +1251,8 @@ function renderDetails(d) {
   } else {
     const it = state.tab === 'item1' ? d.item1 : d.item2;
     const m = it.summary;
-    html += `<dl class="kv">
+    if (hasAfter()) html += afterItemHtml(s.id, state.tab);
+    html += `${hasAfter() ? '<div class="section-title">In the clash report</div>' : ''}<dl class="kv">
       ${kv('Name', m.name)}
       ${kv('Category', m.category)}
       ${kv('Family', m.family)}
@@ -1150,6 +1272,63 @@ function renderDetails(d) {
   $('tabBody').innerHTML = html;
   const pf = $('propFilter');
   if (pf) pf.oninput = () => { $('propList').innerHTML = propsHtml((state.tab === 'item1' ? d.item1 : d.item2).properties, pf.value); };
+}
+
+/** Compare: what became of a clash in the newer file. */
+function nowHtml(id) {
+  const st = compareState();
+  const c = state.compare.results.get(id);
+  if (!c) {
+    const why = st === 'error' ? 'The newer file could not be used: see the bar above.'
+      : st === 'ready' ? 'This clash could not be checked.' : 'Checking the clashes in the newer file…';
+    return `<div class="now-box"><span class="now"><span class="dot n-Pending"></span>Now: ${st === 'ready' ? 'Not checked' : 'not known yet'}</span><p class="muted">${why}</p></div>`;
+  }
+  const changes = [c.change1 ? `Item 1 ${c.change1}` : 'Item 1 unchanged', c.change2 ? `Item 2 ${c.change2}` : 'Item 2 unchanged'];
+  const deleted = c.status === 'Deleted' || c.status === 'NotChecked' && /could not be found/.test(c.note);
+  return `<div class="now-box ${c.status}" title="${esc(NOW_TIP[c.status])}"><span class="now"><span class="dot n-${c.status}"></span>Now: ${NOW_LABEL[c.status]}</span>
+    <p>${esc(c.note)}</p>
+    ${deleted ? '' : `<p class="small muted">${changes.join(' · ')}${c.approximate ? ' · part of an item is drawn as its box, so the check is rough' : ''}</p>`}
+    <p class="small muted">Checked by this program against the newer file, not by a Navisworks test run.</p></div>`;
+}
+
+/** Compare: one clash item as found in the newer file, with its properties there. */
+function afterItemHtml(id, tab) {
+  const cd = state.compare.details.get(id);
+  if (!afterReady()) return '';
+  if (!cd) { loadCompareDetail(id); return '<div class="after-item muted">Looking for it in the newer file…</div>'; }
+  const it = cd[tab];
+  if (!it) return '';
+  if (!it.found) return `<div class="section-title">In the newer file</div><div class="after-item">Not found: ${esc(it.why)}.</div>`;
+  const m = it.summary;
+  return `<div class="section-title">In the newer file</div><dl class="kv">
+      ${kv('Name', m.name)}
+      ${kv('Type', m.family && m.typeName ? `${m.family}: ${m.typeName}` : m.typeName)}
+      ${idRow('Element ID', m.elementId)}
+      ${kv('Level', m.level)}
+      ${kv('Model', m.model)}
+    </dl>
+    <details class="cat after-props"><summary>Its properties in the newer file</summary><div>${propsHtml(it.properties, '')}</div></details>`;
+}
+
+async function loadCompareDetail(id) {
+  if (loadCompareDetail.busy.has(id)) return;
+  loadCompareDetail.busy.add(id);
+  try {
+    const cd = await api.getJson(`/api/compare/results/${id}`);
+    state.compare.details.set(id, cd);
+    if (cd.result) state.compare.results.set(id, cd.result);
+    if (state.selectedId === id) renderDetailsNow();
+  } catch { /* the newer file was closed */ } finally {
+    loadCompareDetail.busy.delete(id);
+  }
+}
+loadCompareDetail.busy = new Set();
+
+/** Show the details again (when what is known of the newer file has changed). */
+function renderDetailsNow() {
+  if (isMulti()) { renderMultiDetails(); return; }
+  const d = state.details.get(state.selectedId);
+  if (d && state.current === d) renderDetails(d);
 }
 
 const FIRST_CATEGORIES = ['Element', 'Element ID', 'Element Properties', 'Level', 'Base Constraint', 'Reference Level', 'Type', 'Category', 'Entity Handle', 'Item', 'Document'];
@@ -1181,13 +1360,370 @@ function move(delta) {
   selectResult(rows[i].r.id, true, i);
 }
 
+// ---------- Compare: the clashes in a newer file ----------
+
+/** The newer file's 3D view: made the first time Compare is shown; it follows the clash report's view. */
+function ensureAfterViewer() {
+  if (afterViewer) return;
+  afterViewer = new Viewer3D($('canvasAfter'));
+  afterViewer.noFly = true;   // flying moves the clash report's view, and this one follows
+  afterLoader = new ViewLoader(afterViewer, 'after', afterRequest, '/api/compare/scene');
+  afterLoader.onScene = (scene) => {
+    $('afterStatus').textContent = sceneStatus(scene.info);
+    $('afterMsg').hidden = true;
+    if (!isMulti() && state.current && !scene.batches.some((b) => b.role !== 0) && afterMissing()) {
+      $('afterMsg').textContent = afterMissing();
+      $('afterMsg').hidden = false;
+    }
+  };
+  afterLoader.onBusy = (b) => { $('afterBusy').hidden = !b; };
+  afterLoader.onError = (e) => { $('afterMsg').textContent = e.message; $('afterMsg').hidden = false; };
+  linkViews(viewer, afterViewer);
+  bindMarkerPicking(afterViewer, $('canvasAfter'), $('markerTipAfter'));
+  bindBoxEvents(afterViewer);
+  applyViewOptions();
+  window.__afterViewer = afterViewer;   // for browser checks
+}
+
+/** Why a clash's items are not in the newer file's view, when the check found them missing. */
+function afterMissing() {
+  const c = state.current && state.compare.results.get(state.current.summary.id);
+  if (!c) return '';
+  if (c.status === 'Deleted') return 'An item of this clash is no longer in its model.';
+  if (c.status === 'NotChecked' && /could not be found|no geometry/.test(c.note)) return c.note;
+  return '';
+}
+
+/** What the newer file's view loads: the same clash or clashes, box and part of the model as the clash report's. */
+function afterRequest() {
+  if (!comparing() || !afterReady()) return null;
+  const box = { boxMin: state.box?.min, boxMax: state.box?.max };
+  if (isMulti()) return { clashes: state.picked, ...box };
+  const d = state.current;
+  if (!d) return null;
+  if (state.viewMode === 'navis') return { clash: d.summary.id, ...box };
+  // clash view: the two items and the model this far around them, as on the left
+  const m = Number($('contextMargin').value);
+  if (!(m > 0)) return { clash: d.summary.id, ...box, itemsOnly: true };
+  const around = sectionBox(d, m);
+  return { clash: d.summary.id, ...box, aroundMin: around.min, aroundMax: around.max };
+}
+
+const sameOrigin = (a, b) => a.hasOrigin && b.hasOrigin && a.origin.every((v, k) => v === b.origin[k]);
+
+/** The two views of Compare move together: moving either moves the other. */
+function linkViews(a, b) {
+  let busy = false;
+  const follow = (from, to) => () => {
+    if (busy || !comparing() || !sameOrigin(from, to)) return;
+    busy = true;
+    try { to.copyView(from); } finally { busy = false; }
+  };
+  a.on('moved', follow(a, b));
+  b.on('moved', follow(b, a));
+  a.on('pivot', () => { if (comparing() && sameOrigin(a, b)) b.pivot = a.pivot?.clone() ?? null; });
+  b.on('pivot', () => { if (comparing() && sameOrigin(a, b)) a.pivot = b.pivot?.clone() ?? null; });
+}
+
+/** The newer file's view looks where the clash report's does (after the latter moved without telling). */
+function followBefore() {
+  if (comparing() && afterViewer && sameOrigin(viewer, afterViewer)) afterViewer.copyView(viewer);
+}
+
+/** Show in the newer file's view what the clash report's view shows: camera, clash points and box. */
+function syncAfter() {
+  if (!afterViewer) return;
+  afterLoader.stop();
+  afterViewer.clear();
+  $('afterMsg').hidden = true;
+  $('afterStatus').textContent = '';
+  if (!comparing() || (!state.current && !isMulti()) || !viewer.hasOrigin) { afterViewer.render(); return; }
+  afterViewer.shareOrigin(viewer);
+  afterViewer.copyView(viewer);
+  afterViewer.setSections([], state.box);
+  afterViewer.setBoxEditing(state.boxEdit);
+  if (isMulti()) afterViewer.setMarkers(viewer.markerList.slice(), state.picked.indexOf(state.selectedId));
+  else afterViewer.marker(state.current.point, state.markerRadius);
+  if (afterReady()) afterLoader.start(); else afterViewer.render();
+}
+
+/** The file slots, progress and outcome counts above the lists. */
+function renderCompareBar() {
+  const st = state.compare.status || { state: 'none' };
+  const has = st.state !== 'none';
+  $('cmpBeforeName').textContent = state.doc?.name || '';
+  $('cmpBeforeName').title = state.doc?.file || '';
+  $('cmpAfterName').textContent = has ? st.name : 'No newer file yet';
+  $('cmpAfterName').title = st.file || '';
+  const note = {
+    none: 'The NWD with the newer models',
+    loading: 'Opening…',
+    waiting: 'Waiting for the clash report',
+    checking: 'Checking the clashes…',
+    ready: `${st.total} clash${st.total === 1 ? '' : 'es'} checked`,
+    error: st.error || 'Could not be read',
+  }[st.state] || '';
+  $('cmpAfterNote').textContent = note;
+  $('cmpAfterNote').title = st.state === 'ready' && st.alignmentItems
+    ? `The two files were lined up on ${st.aligned} of the ${st.alignmentItems} clash items found in both.${st.superseded ? ` ${st.superseded} older cop${st.superseded === 1 ? 'y' : 'ies'} of a model in the newer file ${st.superseded === 1 ? 'is' : 'are'} left out.` : ''}`
+    : note;
+  $('cmpAfterNote').classList.toggle('error-text', st.state === 'error');
+  $('btnCmpAfter').textContent = has ? 'Change…' : 'Choose newer NWD…';
+  $('btnCmpAfter').classList.toggle('primary', !has);
+  $('btnCmpClose').hidden = !has;
+  const busy = st.state === 'loading' || st.state === 'checking';
+  $('cmpProgress').hidden = !busy;
+  if (busy) {
+    $('cmpBar').style.width = `${Math.round((st.fraction || 0) * 100)}%`;
+    $('cmpStage').textContent = st.state === 'checking' && st.total ? `${st.done} of ${st.total}` : st.stage || '';
+  }
+  $('afterEmpty').hidden = has && st.state !== 'error';
+  $('afterCaption').textContent = has ? st.name : 'newer models';
+  renderNowChips();
+}
+
+/** Counts of each outcome among the clashes listed; clicking one shows or hides those clashes. */
+function renderNowChips() {
+  const box = $('cmpCounts');
+  if (!box) return;
+  const st = state.compare.status;
+  box.innerHTML = '';
+  if (!hasAfter() || st?.state !== 'ready') return;
+  for (const k of NOW) {
+    const n = state.results.filter((r) => nowOf(r) === k).length;
+    if (!n) continue;
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.title = NOW_TIP[k];
+    b.setAttribute('aria-pressed', String(state.compare.nowOn.has(k)));
+    b.innerHTML = `<span class="ndot n-${k}"></span>${NOW_LABEL[k]} <b>${n}</b>`;
+    b.onclick = () => {
+      if (state.compare.nowOn.has(k)) state.compare.nowOn.delete(k); else state.compare.nowOn.add(k);
+      renderNowChips();
+      renderTable();
+    };
+    box.appendChild(b);
+  }
+  if (st.warning) {
+    const w = document.createElement('span');
+    w.className = 'warn';
+    w.textContent = '⚠ Check the line-up';
+    w.title = st.warning;
+    box.appendChild(w);
+  }
+}
+
+/** Follow the newer file while it opens and its clashes are checked. */
+async function pollCompare() {
+  if (pollCompare.running) return;
+  pollCompare.running = true;
+  try {
+    for (;;) {
+      let st;
+      try { st = await api.getJson('/api/compare/status'); } catch { return; }
+      const prev = state.compare.status;
+      state.compare.status = st;
+      const was = prev?.state || 'none';
+      // another newer file, or the clash report opened again: what was found no longer holds
+      if (st.file !== prev?.file || (st.state !== was && !['checking', 'ready'].includes(st.state))) {
+        state.compare.results.clear();
+        state.compare.details.clear();
+      }
+      if (st.state === 'error' && was !== 'error') toast(st.error, 8000);
+      renderCompareBar();
+      const opened = afterReady() && !['checking', 'ready'].includes(was);
+      if (st.state === 'ready') {
+        await loadCompareResults();
+        redrawMarkers();
+        if (opened) syncAfter();
+        return;
+      }
+      if (opened) syncAfter();
+      if (st.state !== 'loading' && st.state !== 'checking' && st.state !== 'waiting') {
+        if (st.state !== was) { renderTable(); renderDetailsNow(); syncAfter(); }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  } finally {
+    pollCompare.running = false;
+  }
+}
+
+/** What became of every clash: into the list, its filters and the details. */
+async function loadCompareResults() {
+  const list = await api.getJson('/api/compare/results');
+  state.compare.results = new Map(list.map((c) => [c.id, c]));
+  renderCompareBar();
+  renderTable();
+  renderDetailsNow();
+}
+
+/** Several clashes shown together: colour their dots by what became of them. */
+function redrawMarkers() {
+  if (!isMulti()) return;
+  const rows = pickedRows();
+  const list = rows.map((r) => ({ point: r.point, color: markerColor(r) }));
+  const focus = state.picked.indexOf(state.selectedId);
+  viewer.setMarkers(list, focus);
+  if (comparing() && afterViewer && sameOrigin(viewer, afterViewer)) afterViewer.setMarkers(list.slice(), focus);
+}
+
+function chooseAfter() {
+  api.chooseAfterFile().then(() => { if (!api.inHost) pollCompare(); }, (e) => toast(e.message, 6000));
+}
+
+async function closeAfter() {
+  try { state.compare.status = await api.postJson('/api/compare/close', {}); } catch (e) { toast(e.message); return; }
+  state.compare.results.clear();
+  state.compare.details.clear();
+  renderCompareBar();
+  renderFilters();
+  renderTable();
+  renderDetailsNow();
+  syncAfter();
+}
+
+// ---------- the section box ----------
+
+const FACES = [['Top', 2, 1], ['Bottom', 2, -1], ['East (+X)', 0, 1], ['West (−X)', 0, -1], ['North (+Y)', 1, 1], ['South (−Y)', 1, -1]];
+const allViews = () => [viewer, comparing() ? afterViewer : null].filter(Boolean);
+const copyBox = (b) => (b ? { min: b.min.slice(), max: b.max.slice() } : null);
+
+/** The box the Section box tool asks for, around the clash or clashes shown; null when it is off. */
+function boxAround() {
+  const m = Number($('sectionBox').value);
+  if (!(m > 0)) return null;
+  if (isMulti()) return multiBox(m);
+  return state.current ? sectionBox(state.current, m) : null;
+}
+
+/** A new clash, or a new size in Section box: the box starts again around what is shown. */
+function resetBox() {
+  state.boxBase = boxAround();
+  setBox(copyBox(state.boxBase));
+  state.boxRange = null;
+}
+
+/** Use this box (null: none) in the views; reload: also load what it now holds. */
+function setBox(box, { reload = false, live = false } = {}) {
+  state.box = copyBox(box);
+  if (!box) state.boxEdit = false;
+  for (const v of allViews()) {
+    if (live) v.moveBox(box); else v.setSections([], box);
+    v.setBoxEditing(state.boxEdit && !!box);
+  }
+  $('btnBoxEdit').hidden = !box;
+  $('btnBoxEdit').setAttribute('aria-pressed', String(state.boxEdit));
+  $('boxPanel').hidden = !(state.boxEdit && box);
+  if (state.boxEdit && box) renderBoxPanel();
+  if (reload) reloadInBox();
+}
+
+function reloadInBox() {
+  if (navLoader?.active) navLoader.load({ quick: false });
+  if (afterLoader?.active) afterLoader.load({ quick: false });
+}
+
+/** A face dragged in one view moves in the other too; letting go loads what the box now holds. */
+function bindBoxEvents(v) {
+  v.on('boxchange', (box) => {
+    state.box = copyBox(box);
+    for (const o of allViews()) if (o !== v) o.moveBox(box);
+    renderBoxPanel();
+  });
+  v.on('boxdone', (box) => {
+    state.box = copyBox(box);
+    renderBoxPanel();
+    reloadInBox();
+  });
+}
+
+function toggleBoxEdit(on = !state.boxEdit) {
+  state.boxEdit = on && !!state.box;
+  setBox(state.box);
+  placeBoxPanel();
+}
+
+/** The panel sits under the tools, which can wrap onto two lines. */
+function placeBoxPanel() {
+  const tools = document.querySelector('#viewers > .viewer-tools');
+  if (tools) $('boxPanel').style.top = `${tools.offsetTop + tools.offsetHeight + 6}px`;
+}
+
+/** The Top and Bottom sliders reach from below the box to above it; the values are shown in metres. */
+function renderBoxPanel() {
+  const b = state.box;
+  if (!b || $('boxPanel').hidden) return;
+  const u = units();
+  const base = state.boxBase || b;
+  let r = state.boxRange;
+  if (!r) {
+    const ext = Math.max(2 * u, (base.max[2] - base.min[2]) * 0.5);
+    r = state.boxRange = { lo: Math.min(base.min[2], b.min[2]) - ext, hi: Math.max(base.max[2], b.max[2]) + ext };
+  }
+  r.lo = Math.min(r.lo, b.min[2]);
+  r.hi = Math.max(r.hi, b.max[2]);
+  for (const [id, v] of [['boxTop', b.max[2]], ['boxBottom', b.min[2]]]) {
+    const el = $(id);
+    el.min = r.lo; el.max = r.hi;
+    if (document.activeElement !== el || !el.matches(':active')) el.value = v;
+    $(`${id}Val`).textContent = `${(v / u).toFixed(2)} m`;
+  }
+}
+
+/** Move one face of the box by a step: in (−1) or out (+1). */
+function stepFace(axis, sign, dir) {
+  const b = copyBox(state.box);
+  if (!b) return;
+  const step = Number($('boxStep').value) * units() * dir;
+  const least = 0.02 * units();
+  if (sign > 0) b.max[axis] = Math.max(b.min[axis] + least, b.max[axis] + step);
+  else b.min[axis] = Math.min(b.max[axis] - least, b.min[axis] - step);
+  setBox(b, { reload: true, live: true });
+}
+
+function bindBoxPanel() {
+  $('boxFaces').innerHTML = FACES.map(([name, axis, sign]) => {
+    const face = name.split(' ')[0].toLowerCase();
+    return `<span>${name}</span><span class="pm"><button data-axis="${axis}" data-sign="${sign}" data-dir="-1" title="Move the ${face} face in (smaller box)">−</button><button data-axis="${axis}" data-sign="${sign}" data-dir="1" title="Move the ${face} face out (bigger box)">+</button></span>`;
+  }).join('');
+  $('boxFaces').onclick = (e) => {
+    const b = e.target.closest('button[data-axis]');
+    if (b) stepFace(Number(b.dataset.axis), Number(b.dataset.sign), Number(b.dataset.dir));
+  };
+  const slide = (id, top) => {
+    const el = $(id);
+    el.oninput = () => {
+      const b = copyBox(state.box);
+      if (!b) return;
+      const least = 0.02 * units();
+      const v = Number(el.value);
+      if (top) b.max[2] = Math.max(b.min[2] + least, v); else b.min[2] = Math.min(b.max[2] - least, v);
+      setBox(b, { live: true });
+    };
+    el.onchange = () => reloadInBox();
+  };
+  slide('boxTop', true);
+  slide('boxBottom', false);
+  $('boxStep').value = String(store.get('boxStep', '0.5'));
+  $('boxStep').onchange = () => store.set('boxStep', $('boxStep').value);
+  $('btnBoxEdit').onclick = () => toggleBoxEdit();
+  $('btnBoxDone').onclick = () => toggleBoxEdit(false);
+  $('btnBoxReset').onclick = () => {
+    state.boxRange = null;
+    setBox(copyBox(state.boxBase), { reload: true });
+  };
+}
+
 // ---------- export ----------
 
 async function runExport(format) {
   closeMenus();
   const shownOnly = $('exportShown').checked;
   const pictures = $('exportPictures').checked && (format === 'html' || format === 'bcf');
-  const request = {};
+  // Compare: Excel and CSV get what became of each clash in the newer file
+  const request = { compare: hasAfter() && compareState() === 'ready' && (format === 'xlsx' || format === 'csv') };
   try {
     if (shownOnly) {
       // the clashes in the list, in its order (also those in collapsed groups)
@@ -1229,7 +1765,7 @@ async function renderPictures(ids) {
       off.clear();
       off.resize(640, 400);
       off.setScene(parseScene(buf));
-      off.marker(detail.point, 0.05);
+      off.marker(detail.point, 0.05 * units());
       off.setCamera(clashCameras(off, detail).focus);
       shots[id] = off.snapshot(640, 400);
     }
@@ -1387,22 +1923,22 @@ function bind() {
     applyViewOptions();
   };
   $('highlightItems').onchange = applyViewOptions;
-  $('contextMargin').onchange = () => { if (state.current && state.viewMode === 'clash') showClashScene(); };
+  $('contextMargin').onchange = () => { if (state.current && state.viewMode === 'clash' && !isMulti()) showClashScene(); };
   $('sectionBox').value = store.get('sectionBox', '0');
   $('sectionBox').onchange = () => {
     store.set('sectionBox', $('sectionBox').value);
-    if (isMulti()) {
-      const box = multiBox();
-      viewer.setSections([], box);
-      if (box) viewer.fitModelBox(box); else navLoader.load({ quick: false });
-      return;
-    }
-    if (!state.current || state.viewMode !== 'navis') return;
-    const box = sectionBox(state.current);
-    viewer.setSections([], box);
-    // zoom to the box; moving the camera loads what is in it
-    if (box) { state.pivotSet = true; viewer.fitModelBox(box); } else navLoader.load({ quick: false });
+    resetBox();
+    if (!state.current && !isMulti()) return;
+    const box = state.box;
+    // zoom to the box; moving the camera loads what is in it (the other view of Compare follows)
+    if (box) { state.pivotSet = true; viewer.fitModelBox(box); } else reloadInBox();
   };
+  bindBoxPanel();
+  $('btnCmpAfter').onclick = chooseAfter;
+  $('btnCmpAfter2').onclick = chooseAfter;
+  $('btnCmpClose').onclick = closeAfter;
+  $('btnCmpBefore').onclick = () => $('btnOpen').click();
+  window.addEventListener('resize', placeBoxPanel);
 
   bindMenu('exportMenu', () => {
     const n = state.shownAll.length;
@@ -1420,9 +1956,9 @@ function bind() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('btnOpen').click(); return; }
     if (e.key === 'F1') { e.preventDefault(); $('helpDialog').showModal(); return; }
     if (typing || !state.doc || document.querySelector('dialog[open]')) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && state.screen === 'clashes') { e.preventDefault(); pickAllShown(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && onClashScreen()) { e.preventDefault(); pickAllShown(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (state.screen === 'clashes' && isMulti() && (e.key === 'Enter' || e.key === 'Escape') && !document.querySelector('.menu-list:not([hidden])')) {
+    if (onClashScreen() && isMulti() && (e.key === 'Enter' || e.key === 'Escape') && !document.querySelector('.menu-list:not([hidden])')) {
       e.preventDefault();
       openAlone(state.selectedId);
       return;
@@ -1432,30 +1968,53 @@ function bind() {
     if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } else if (k === 'c') setViewMode('clash');
     else if (k === 'v') setViewMode('navis');
     else if (k === 'f') fitItems();
-    else if (k === 'b' && (state.viewMode === 'navis' || isMulti())) {
+    else if (k === 'b' && (state.current || isMulti())) {
       const sel = $('sectionBox');
-      sel.value = sel.value === '0' ? '3' : '0';
+      if (sel.value !== '0') state.lastBox = sel.value;
+      sel.value = sel.value === '0' ? state.lastBox || '3' : '0';
       sel.dispatchEvent(new Event('change'));
     }
   });
 
-  // drag and drop an NWD file; dragging anything else (such as selected text) shows no hint
+  // drag and drop an NWD file; dragging anything else (such as selected text) shows no hint. In Compare,
+  // a file dropped on the After view or slot is the newer file; anywhere else it opens as the clash report.
   let depth = 0;
   const fileDrag = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-  const endDrag = () => { depth = 0; document.body.classList.remove('drop-hint'); };
+  const overAfter = (e) => comparing() && ['viewerAfter', 'cmpAfterSlot'].some((id) => {
+    const r = $(id).getBoundingClientRect();
+    return r.width && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  });
+  const endDrag = () => {
+    depth = 0;
+    document.body.classList.remove('drop-hint', 'drop-after');
+    $('viewerAfter').classList.remove('drop');
+    $('cmpAfterSlot').classList.remove('drop');
+  };
   window.addEventListener('dragenter', (e) => {
     if (!fileDrag(e)) return;
     e.preventDefault();
     if (++depth === 1) document.body.classList.add('drop-hint');
+    document.body.classList.toggle('drop-after', comparing() && !!state.doc);
   });
   window.addEventListener('dragleave', (e) => { if (fileDrag(e) && --depth <= 0) endDrag(); });
-  window.addEventListener('dragover', (e) => { if (fileDrag(e)) e.preventDefault(); });
+  window.addEventListener('dragover', (e) => {
+    if (!fileDrag(e)) return;
+    e.preventDefault();
+    const after = overAfter(e);
+    $('viewerAfter').classList.toggle('drop', after);
+    $('cmpAfterSlot').classList.toggle('drop', after);
+  });
   window.addEventListener('dragend', endDrag);
   window.addEventListener('drop', (e) => {
     e.preventDefault();
+    const after = overAfter(e);
     endDrag();
     const files = e.dataTransfer?.files;
     if (!files?.length) return;
+    if (after) {
+      if (!api.sendDroppedAfter(files)) toast('Use Choose newer NWD to choose the file.');
+      return;
+    }
     if (!api.sendDroppedFiles(files)) toast('Use the Open button to choose the file.');
   });
 
@@ -1463,7 +2022,7 @@ function bind() {
   const split = $('splitter');
   split.onpointerdown = (e) => {
     const pane = split.parentElement;
-    const viewerEl = $('viewer');
+    const viewerEl = $('viewers');
     split.setPointerCapture(e.pointerId);
     split.onpointermove = (m) => {
       const r = pane.getBoundingClientRect();
@@ -1475,6 +2034,7 @@ function bind() {
 
   api.onHostMessage((msg) => {
     if (msg?.type === 'opening') pollStatus();
+    else if (msg?.type === 'comparing') pollCompare();
     else if (msg?.type === 'saved') toast(`Saved ${msg.path}`, 5000);
     else if (msg?.type === 'error') toast(msg.message, 6000);
   });

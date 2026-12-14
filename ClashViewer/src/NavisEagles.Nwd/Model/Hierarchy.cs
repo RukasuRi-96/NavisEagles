@@ -19,6 +19,11 @@ public sealed class Hierarchy
     readonly List<int> depths = new();
     readonly List<byte> classes = new();
     readonly List<int> nullAttrs = new();
+    // the node whose data (properties, transforms) a node shares: itself, or for a repeat of an object
+    // that is used more than once (a family's geometry shared by its instances), the first occurrence
+    readonly List<int> source = new();
+    // while reading: one past the last node of each node's subtree
+    readonly List<int> endOf = new();
     int[] subtreeEnd = [];
     int[] firstSlot = [];
     int[] partitionOf = [];
@@ -39,6 +44,8 @@ public sealed class Hierarchy
     public int SubtreeEnd(int i) => subtreeEnd[i];
     public int FirstSlot(int i) => firstSlot[i];
     public int SlotCount(int i) => nullAttrs[i];
+    /// <summary>The first occurrence of an object used more than once in the tree (i itself if it is one).</summary>
+    public int Source(int i) => source[i];
     /// <summary>The model file (partition) node i belongs to: the nearest at or above it (model files can hold model files).</summary>
     public int PartitionOf(int i) => partitionOf[i];
     public bool IsPartition(int i) => classes[i] == ClassPartition;
@@ -53,7 +60,7 @@ public sealed class Hierarchy
     }
 
     /// <summary>Property categories stored in the selection tree itself, not in the property section (seen on models appended to an NWD).</summary>
-    public IReadOnlyList<PropertyCategory> InlineCategories(int i) => inline.TryGetValue(i, out var l) ? l : [];
+    public IReadOnlyList<PropertyCategory> InlineCategories(int i) => inline.TryGetValue(source[i], out var l) ? l : [];
     readonly Dictionary<int, List<PropertyCategory>> inline = new();
 
     public IEnumerable<int> Children(int i)
@@ -184,6 +191,7 @@ public sealed class Hierarchy
             string name = r.Str();
             names.Add(name); classUser.Add(""); classInternal.Add(""); flags.Add(0);
             parents.Add(parent); depths.Add(depth); classes.Add((byte)cls); nullAttrs.Add(0);
+            source.Add(idx); endOf.Add(-1);
             var node = new NodeObj(idx);
             objs[a] = node;
             var co = Ptr(-1, 0) as ClassNameObj;
@@ -200,13 +208,39 @@ public sealed class Hierarchy
                 for (int k = 0; k < nc; k++)
                 {
                     SkipTrailer($"Object {k + 1} of {nc} in {name}");
+                    // a child read before: an object used more than once. Navisworks numbers the objects of
+                    // the tree as if each use were a copy (clash items and geometry refer to these numbers).
+                    if (r.PeekU32() == 1)
+                    {
+                        r.U32();
+                        uint refId = r.U32();
+                        if (objs.GetValueOrDefault(refId) is NodeObj shared) Repeat(shared.Index, idx, depth + 1);
+                        continue;
+                    }
                     Ptr(idx, depth + 1);
                 }
             }
+            endOf[idx] = names.Count;
             if (cls == ClassPartition) trailer = true;
             return node;
         }
         throw new InvalidDataException($"Unknown selection tree object class 0x{cls:x} (id {a}) at 0x{start:x}.");
+    }
+
+    /// <summary>Adds a copy of the subtree of node <paramref name="orig"/> (read before) under <paramref name="parent"/>.</summary>
+    void Repeat(int orig, int parent, int depth)
+    {
+        int end = endOf[orig];
+        if (end < 0) throw new InvalidDataException($"Object {orig} is used inside itself.");
+        if (names.Count + (end - orig) > 20_000_000) throw new InvalidDataException("The selection tree repeats objects too often.");
+        int at = names.Count, shift = depth - depths[orig];
+        for (int k = orig; k < end; k++)
+        {
+            names.Add(names[k]); classUser.Add(classUser[k]); classInternal.Add(classInternal[k]); flags.Add(flags[k]);
+            parents.Add(k == orig ? parent : at + (parents[k] - orig));
+            depths.Add(depths[k] + shift); classes.Add(classes[k]); nullAttrs.Add(nullAttrs[k]);
+            source.Add(source[k]); endOf.Add(at + (endOf[k] - orig));
+        }
     }
 
     /// <summary>Reads one attribute slot. Returns true for an empty slot (its data is in the property section).</summary>
@@ -217,7 +251,9 @@ public sealed class Hierarchy
         if (a == 0) return true;
         if (a == 1)
         {
-            if (objs.GetValueOrDefault(r.U32()) is PropertyCategory shared) AddInline(node, shared);
+            var o = objs.GetValueOrDefault(r.U32());
+            if (o is PropertyCategory shared) AddInline(node, shared);
+            else if (o is NodeTransform x) (transforms.TryGetValue(node, out var l) ? l : transforms[node] = new()).Add(x);
             return false;
         }
         uint cls = r.U32();
@@ -240,12 +276,11 @@ public sealed class Hierarchy
             r.Align8();
             switch (cls)
             {
-                case 0x27: r.Skip(96); r.U32(); break;
-                case 0x28: r.Skip(24); break;
-                case 0x29: r.Skip(56); break;
-                default: r.Skip(112); break;
+                case 0x27: { var m = r.F64s(12); r.U32(); AddTransform(node, a, new NodeTransform(cls, m)); break; }
+                case 0x28: AddTransform(node, a, new NodeTransform(cls, r.F64s(3))); break;
+                case 0x29: AddTransform(node, a, new NodeTransform(cls, r.F64s(7))); break;
+                default: r.Skip(112); objs[a] = cls; break;
             }
-            objs[a] = cls;
             return false;
         }
         // a material (models appended to an NWD): a name, two u32s and its definition
@@ -284,6 +319,18 @@ public sealed class Hierarchy
         }
         objs[a] = cls;
     }
+
+    void AddTransform(int node, uint id, NodeTransform x)
+    {
+        objs[id] = x;
+        (transforms.TryGetValue(node, out var l) ? l : transforms[node] = new()).Add(x);
+    }
+
+    readonly Dictionary<int, List<NodeTransform>> transforms = new();
+
+    /// <summary>Transforms kept on a node of the tree (class 0x27 matrix, 0x28 position, 0x29 position and rotation).</summary>
+    public IReadOnlyList<NodeTransform> TransformsOf(int i) => transforms.TryGetValue(source[i], out var l) ? l : [];
+    public IEnumerable<int> NodesWithTransforms => transforms.Keys;
 
     void AddInline(int node, PropertyCategory c)
     {
@@ -334,9 +381,15 @@ public sealed class Hierarchy
         }
         while (stack.Count > 0) subtreeEnd[stack.Pop()] = n;
 
+        // a repeated object shares the property slots of its first occurrence
         firstSlot = new int[n];
         int slot = 0;
-        for (int i = 0; i < n; i++) { firstSlot[i] = slot; slot += nullAttrs[i]; }
+        for (int i = 0; i < n; i++)
+        {
+            if (source[i] != i) { firstSlot[i] = firstSlot[source[i]]; continue; }
+            firstSlot[i] = slot;
+            slot += nullAttrs[i];
+        }
         TotalSlots = slot;
 
         // the nearest model file at or above each node (a parent comes before its children)
@@ -345,3 +398,6 @@ public sealed class Hierarchy
             partitionOf[i] = classes[i] == ClassPartition ? i : parents[i] >= 0 ? partitionOf[parents[i]] : -1;
     }
 }
+
+/// <summary>A transform stored on a node of the selection tree: its class and values.</summary>
+public sealed record NodeTransform(uint Class, double[] Values);

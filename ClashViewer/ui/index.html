@@ -17,6 +17,7 @@
     <nav id="modes" class="modes" role="tablist" aria-label="Screens" hidden>
       <button role="tab" data-mode="clashes" aria-selected="true">Clashes</button>
       <button role="tab" data-mode="views" aria-selected="false">Viewpoints <span id="viewCount" class="count"></span></button>
+      <button role="tab" data-mode="compare" aria-selected="false" title="Check the clashes against a newer file: is each one resolved?">Compare</button>
     </nav>
     <div class="spacer"></div>
     <div class="menu" id="exportMenu">
@@ -64,6 +65,22 @@
     </section>
 
     <section id="workspace" class="workspace" hidden>
+      <div class="compare-bar" id="compareBar" hidden>
+        <div class="slot before" title="The file with the clash report">
+          <span class="slot-tag">Before</span>
+          <div class="slot-file"><b id="cmpBeforeName"></b><small>Clash report</small></div>
+          <button class="btn small-btn" id="btnCmpBefore" title="Open another file with the clash report">Change…</button>
+        </div>
+        <span class="slot-arrow" aria-hidden="true">→</span>
+        <div class="slot after" id="cmpAfterSlot" title="The file with the newer models: drop an NWD here">
+          <span class="slot-tag">After</span>
+          <div class="slot-file"><b id="cmpAfterName">No newer file yet</b><small id="cmpAfterNote">The NWD with the newer models</small></div>
+          <button class="btn small-btn primary" id="btnCmpAfter">Choose newer NWD…</button>
+          <button class="btn small-btn" id="btnCmpClose" hidden title="Close the newer file">Close</button>
+        </div>
+        <div class="cmp-progress" id="cmpProgress" hidden><div class="progress"><div id="cmpBar"></div></div><span id="cmpStage" class="muted small"></span></div>
+        <div class="cmp-counts" id="cmpCounts" role="group" aria-label="Show the clashes that are now"></div>
+      </div>
       <aside class="tests-pane">
         <div class="pane-head">
           <h2>Clash tests</h2>
@@ -97,6 +114,7 @@
                   <option value="level">Level</option>
                   <option value="priority">Priority</option>
                   <option value="status">Status</option>
+                  <option value="now" id="groupNow" hidden>Now (in the newer file)</option>
                   <option value="test">Test</option>
                   <option value="none">Nothing</option>
                 </select>
@@ -121,8 +139,32 @@
       </section>
 
       <section class="detail-pane">
+        <div class="viewers" id="viewers">
         <div class="viewer" id="viewer">
           <canvas id="canvas3d"></canvas>
+          <div class="marker-labels" id="markerLabels" aria-hidden="true"></div>
+          <div class="marker-tip" id="markerTip" hidden></div>
+          <div class="legend" id="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2<span id="legendDots" hidden><span class="sw dots"></span>Clash points</span></div>
+          <div class="viewer-caption" id="beforeCaption" hidden><b>Before</b> · clash report</div>
+          <div class="viewer-status" id="viewerStatus"></div>
+          <div class="viewer-msg" id="viewerMsg" hidden></div>
+          <div class="viewer-busy" id="viewerBusy" hidden><div class="spinner"></div></div>
+        </div>
+        <div class="viewer after" id="viewerAfter" hidden>
+          <canvas id="canvasAfter"></canvas>
+          <div class="marker-tip" id="markerTipAfter" hidden></div>
+          <div class="viewer-caption"><b>After</b> · <span id="afterCaption">newer models</span></div>
+          <div class="viewer-status" id="afterStatus"></div>
+          <div class="viewer-msg" id="afterMsg" hidden></div>
+          <div class="viewer-busy" id="afterBusy" hidden><div class="spinner"></div></div>
+          <div class="after-empty" id="afterEmpty">
+            <div>
+              <b>Newer models</b>
+              <p class="muted small">Choose the NWD with the newer models, or drop it here. Each clash of the report is then looked for in it, and shown here next to the clash report.</p>
+              <button class="btn primary" id="btnCmpAfter2">Choose newer NWD…</button>
+            </div>
+          </div>
+        </div>
           <div class="viewer-tools">
             <div class="seg" role="group" aria-label="View">
               <button class="tool" id="btnClashView" aria-pressed="true" title="The two items and what is around them, close up (C)">Clash view</button>
@@ -139,7 +181,7 @@
                 <option value="20">20 m</option>
               </select>
             </label>
-            <label class="tool select" id="boxTool" title="Cut away everything outside a box around the clash (B)" hidden>
+            <label class="tool select" id="boxTool" title="Cut away everything outside a box around the clash (B)">
               Section box
               <select id="sectionBox">
                 <option value="0">off</option>
@@ -149,15 +191,18 @@
                 <option value="8">8 m around</option>
               </select>
             </label>
+            <button class="tool" id="btnBoxEdit" aria-pressed="false" hidden title="Move each face of the box on its own: cut from the top or the bottom, or make one side bigger or smaller">Adjust box</button>
             <label class="tool check" title="See through the rest of the model (kept separately for one clash and for several shown together)"><input type="checkbox" id="ghostContext"> See-through</label>
             <label class="tool check" title="Show the two items in red and green; untick to see their own colours"><input type="checkbox" id="highlightItems" checked> Red / green</label>
           </div>
-          <div class="marker-labels" id="markerLabels" aria-hidden="true"></div>
-          <div class="marker-tip" id="markerTip" hidden></div>
-          <div class="legend" id="legend"><span class="sw i1"></span>Item 1 <span class="sw i2"></span>Item 2<span id="legendDots" hidden><span class="sw dots"></span>Clash points</span></div>
-          <div class="viewer-status" id="viewerStatus"></div>
-          <div class="viewer-msg" id="viewerMsg" hidden></div>
-          <div class="viewer-busy" id="viewerBusy" hidden><div class="spinner"></div></div>
+          <div class="box-panel" id="boxPanel" hidden>
+            <div class="bp-head"><b>Section box</b><button class="link-btn" id="btnBoxReset" title="Back to the box chosen in Section box">Reset</button><button class="bp-close" id="btnBoxDone" title="Close (the box stays)">×</button></div>
+            <label class="bp-slider" title="Lower the top of the box to cut the model from the top down"><span>Top</span><input type="range" id="boxTop" step="any"><output id="boxTopVal"></output></label>
+            <label class="bp-slider" title="Raise the bottom of the box to cut the model from the bottom up"><span>Bottom</span><input type="range" id="boxBottom" step="any"><output id="boxBottomVal"></output></label>
+            <div class="bp-faces" id="boxFaces"></div>
+            <label class="bp-step">Each click moves a face by <select id="boxStep"><option value="0.1">0.1 m</option><option value="0.5">0.5 m</option><option value="1">1 m</option><option value="3">3 m</option></select></label>
+            <p class="muted small">Or drag a blue handle in the view to move that face only.</p>
+          </div>
         </div>
         <div class="splitter" id="splitter" title="Drag to resize"></div>
         <div class="details" id="details">
@@ -206,6 +251,7 @@
       <li><b>Fly</b> with the keyboard: <b>W</b> / <b>S</b> forward and back, <b>A</b> / <b>D</b> left and right, <b>Q</b> / <b>E</b> down and up; hold <b>Shift</b> to go faster. Drag with the mouse while flying to look around. The pace suits what is ahead when you start.</li>
       <li><b>Click</b> an object, a clash dot or the clash point to orbit around that spot: a green dot shows the point the view turns around. Zoom in, click what you want to look at, then drag to orbit around it.</li>
       <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items (or to all the clashes shown together) · <b>B</b>: section box on or off</li>
+      <li><b>Section box</b> cuts the model to a box around the clash. <i>Adjust box</i> moves each face on its own: drag the <i>Top</i> or <i>Bottom</i> slider to cut from the top down or from the bottom up, use − and + to move one face in or out, or drag a blue handle in the view.</li>
       <li>The Navisworks view loads the largest objects first; smaller ones appear when you stop moving or zoom in.</li>
     </ul>
     <h3>Clash list</h3>
@@ -217,6 +263,13 @@
       <li>Drag the edge of a column heading to change its width; double-click the edge for the usual width.</li>
       <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>
       <li><i>Export</i> saves the clashes shown in the list, in the same order, unless you untick the option.</li>
+    </ul>
+    <h3>Compare: are the clashes resolved in the newer models?</h3>
+    <ul>
+      <li>Open the NWD with the clash report, click <b>Compare</b>, then choose the NWD with the newer models (or drop it on the <i>After</i> view). It can be made by someone else, in other units or with the models in another order: each clash item is found again by its model file and Revit Element ID.</li>
+      <li>Each clash gets a <b>Now</b> status: <i>Resolved</i> (the items no longer touch), <i>Still clashing</i>, <i>Under tolerance</i> (they still meet, by less than the test's tolerance), <i>Deleted</i> (an item is no longer in its model) or <i>Not checked</i>. Click the counts in the bar to filter by them, or group the list by <i>Now</i>.</li>
+      <li>The clash report (<i>Before</i>) and the newer models (<i>After</i>) are shown side by side and move together. Clash view, Navisworks view, see-through, red / green, the section box and showing several clashes together work on both.</li>
+      <li>This is a geometry check made by this program, not a Navisworks test run: look at the clashes it marks before closing them.</li>
     </ul>
     <h3>Viewpoints</h3>
     <ul>

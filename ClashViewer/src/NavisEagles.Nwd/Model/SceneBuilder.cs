@@ -11,6 +11,8 @@ public sealed class SceneOptions
     public double ContextMargin { get; init; } = 3;
     /// <summary>Upper limit on context triangles, nearest first.</summary>
     public int MaxContextTriangles { get; init; } = 1_500_000;
+    /// <summary>The file's length units per metre (<see cref="NwdDocument.UnitsPerMetre"/>); the margin is in metres.</summary>
+    public double UnitsPerMetre { get; init; } = 1;
 }
 
 public sealed class SceneStats
@@ -61,7 +63,7 @@ public static class SceneBuilder
 
         if (opt.ContextMargin > 0)
         {
-            double m = opt.ContextMargin;
+            double u = opt.UnitsPerMetre, m = opt.ContextMargin * u;
             double x0 = Math.Min(res.BoxMin[0], ox) - m, y0 = Math.Min(res.BoxMin[1], oy) - m, z0 = Math.Min(res.BoxMin[2], oz) - m;
             double x1 = Math.Max(res.BoxMax[0], ox) + m, y1 = Math.Max(res.BoxMax[1], oy) + m, z1 = Math.Max(res.BoxMax[2], oz) + m;
             var near = new List<(double d, int f)>();
@@ -82,7 +84,7 @@ public static class SceneBuilder
                 // skip huge objects (site, terrain) whose box is much larger than the view
                 int b = 6 * f;
                 double span = Math.Max(box[b + 3] - box[b], Math.Max(box[b + 4] - box[b + 1], box[b + 5] - box[b + 2]));
-                if (span > 40 * Math.Max(m, 1) + 200) continue;
+                if (span > 40 * Math.Max(m, u) + 200 * u) continue;
                 stats.ContextFragments++;
                 budget -= Add(f, SceneRole.Context, fr.Color[f], 1 - Math.Clamp(fr.Transparency[f], 0, 0.9f));
             }

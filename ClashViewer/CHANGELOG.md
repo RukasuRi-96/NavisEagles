@@ -4,6 +4,23 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.7.0
+
+### Compare: are the clashes fixed in the newer model?
+- A new **Compare** tab. Open the NWD with the clash report as *Before*, then add a newer NWD of the same models as *After*. The newer file can come from anyone: it needs no clash tests of its own and may be in other units or put together differently.
+- Each clash of the report gets a **Now** outcome, checked against the newer file's geometry: *Resolved*, *Still clashing*, *Under tolerance* (now closer than the test allows, or touching), *Deleted* (an item is gone) or *Not checked*. Clashes are matched by Revit Element ID.
+- The Before and After views sit side by side and move together, both with red and green items and see-through. A whole group, or every resolved clash, can be shown in both at once.
+- Filter by outcome with the chips above the list, or set *Group by: Now*. The Excel and CSV exports add the Now columns.
+
+### Section box
+- **Adjust box** shows a handle on each face of the box: drag one to move only that face. *Top* and *Bottom* sliders cut from the top down or the bottom up, and each face has its own − / + buttons.
+- The section box now works in the clash view too, and **B** turns it on or off in any view.
+
+### Fixes
+- Files saved in feet showed distances, tolerances and clash points 3.28 times too large. They are now shown in metres, as for other files.
+- In NWDs with NWC models appended, objects used more than once in the selection tree now lead to the right item, properties and shape. Shapes from Revit NWC exports are drawn as they are, not as plain boxes.
+- A mesh with a few faulty faces is drawn without those faces.
+
 ## 0.6.0
 
 ### Opens more NWD files

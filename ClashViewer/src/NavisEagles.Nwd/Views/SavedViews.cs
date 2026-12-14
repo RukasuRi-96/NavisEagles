@@ -110,11 +110,11 @@ public sealed class SavedViews
         var rot = F64s(4);
         double aspect = F64();
         var hf = F64s(3);
-        F64s(6);
+        var more = F64s(6);   // two zeros, then the avatar: radius, height, eye height, step
         var view = new SavedView
         {
             Name = name, Guid = guid, Folders = folders,
-            Camera = new Viewpoint(pos, rot, aspect, hf[0], hf[1], hf[2]),
+            Camera = new Viewpoint(pos, rot, aspect, hf[0], hf[1], hf[2]) { AvatarHeight = more[3] },
             Id = All.Count,
         };
 

@@ -20,7 +20,7 @@ public sealed record ApiResponse(int Status, string ContentType, byte[] Body, st
 /// The viewer's local API, used by the desktop window (through WebView2) and by the
 /// command-line preview server. Everything runs on this computer; nothing is sent anywhere.
 /// </summary>
-public sealed class ViewerApi : IDisposable
+public sealed partial class ViewerApi : IDisposable
 {
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -75,6 +75,7 @@ public sealed class ViewerApi : IDisposable
     public void Open(string path)
     {
         int gen;
+        StopComparison();   // it reads the file about to close
         lock (gate)
         {
             gen = ++generation;
@@ -99,6 +100,7 @@ public sealed class ViewerApi : IDisposable
                     state = "ready"; stage = "Ready"; fraction = 1;
                 }
                 AddRecent(path);
+                StartComparison();
             }
             catch (Exception e)
             {
@@ -128,6 +130,7 @@ public sealed class ViewerApi : IDisposable
             if (seg[1] == "status") return Status();
             if (seg[1] == "recent") return ApiResponse.Json(Recent());
             if (seg[1] == "update") return Update(method, seg.Length > 2 ? seg[2] : "");
+            if (seg[1] == "compare") return Compare(method, seg, body);
             if (seg[1] == "open" && method == "POST")
             {
                 var req = JsonSerializer.Deserialize<OpenRequest>(body ?? [], JsonOptions);
@@ -157,7 +160,7 @@ public sealed class ViewerApi : IDisposable
                     if (seg[3] == "scene")
                     {
                         double margin = double.TryParse(query["margin"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var m) ? m : 3;
-                        var bytes = SceneBuilder.Build(d, res, new SceneOptions { ContextMargin = Math.Clamp(margin, 0, 100) }, out _);
+                        var bytes = SceneBuilder.Build(d, res, new SceneOptions { ContextMargin = Math.Clamp(margin, 0, 100), UnitsPerMetre = d.UnitsPerMetre }, out _);
                         return new ApiResponse(200, "application/octet-stream", bytes);
                     }
                     break;
@@ -190,6 +193,10 @@ public sealed class ViewerApi : IDisposable
         public double[][]? Planes { get; init; }
         public double[]? BoxMin { get; init; }
         public double[]? BoxMax { get; init; }
+        /// <summary>Only the model reaching into this box besides the clash items (see <see cref="ViewRequest.AroundMin"/>).</summary>
+        public double[]? AroundMin { get; init; }
+        public double[]? AroundMax { get; init; }
+        public bool ItemsOnly { get; init; }
         public int? Clash { get; init; }
         /// <summary>Several clashes shown together: all their items are highlighted.</summary>
         public int[]? Clashes { get; init; }
@@ -211,6 +218,12 @@ public sealed class ViewerApi : IDisposable
             i1 = shown.SelectMany(res => new[] { res.Item1.Comp, res.Item1.Leaf }).Where(n => n >= 0).Distinct().ToArray();
             i2 = shown.SelectMany(res => new[] { res.Item2.Comp, res.Item2.Leaf }).Where(n => n >= 0).Distinct().ToArray();
         }
+        return BuildView(d, q, i1, i2, 1, null, null);
+    }
+
+    /// <summary>Draws what the camera of <paramref name="q"/> sees, with i1 and i2 highlighted.</summary>
+    ApiResponse BuildView(NwdDocument d, SceneRequest q, int[]? i1, int[]? i2, double frameScale, double[]? frameOffset, bool[]? hidden)
+    {
         // a newer request on the same channel (the same 3D view) makes this one pointless
         var cts = new CancellationTokenSource();
         string channel = q.Channel ?? "";
@@ -223,10 +236,11 @@ public sealed class ViewerApi : IDisposable
         {
             var bytes = ViewSceneBuilder.Build(d, new ViewRequest
             {
-                Position = q.Position, Direction = q.Direction, Up = q.Up, Orthographic = q.Orthographic,
+                Position = q.Position!, Direction = q.Direction!, Up = q.Up!, Orthographic = q.Orthographic,
                 Fov = q.Fov, Height = q.Height, Aspect = q.Aspect, Planes = q.Planes, BoxMin = q.BoxMin, BoxMax = q.BoxMax,
+                AroundMin = q.AroundMin, AroundMax = q.AroundMax, ItemsOnly = q.ItemsOnly,
                 Item1 = i1, Item2 = i2, Budget = Math.Clamp(q.Budget, 10_000, 6_000_000), MinSize = Math.Clamp(q.MinSize, 0, 0.5),
-                Origin = q.Origin,
+                Origin = q.Origin, FrameScale = frameScale, FrameOffset = frameOffset, Hidden = hidden,
             }, cts.Token, out _);
             return new ApiResponse(200, "application/octet-stream", bytes);
         }
@@ -313,7 +327,8 @@ public sealed class ViewerApi : IDisposable
         notes = v.Notes,
         comments = v.Comments.Select(c => new { author = c.Author, body = c.Body, time = c.Time }),
     };
-    public sealed record ExportRequest(int[]? Ids, Dictionary<string, string>? Snapshots);
+    /// <summary>Compare: add what became of each clash in the newer file (Excel and CSV).</summary>
+    public sealed record ExportRequest(int[]? Ids, Dictionary<string, string>? Snapshots, bool Compare = false);
 
     ApiResponse Status()
     {
@@ -343,6 +358,7 @@ public sealed class ViewerApi : IDisposable
             size = d.Container.FileLength,
             models,
             objects = d.Tree.Count,
+            unitsPerMetre = d.UnitsPerMetre,
             hasGeometry = d.Geometry != null,
             views = d.Views.All.Count,
             warnings = d.Warnings,
@@ -351,7 +367,7 @@ public sealed class ViewerApi : IDisposable
         });
     }
 
-    static object ItemSummary(ItemInfo i) => new
+    internal static object ItemSummary(ItemInfo i) => new
     {
         node = i.Node, label = i.Label, name = i.Name, type = i.Type, category = i.Category, family = i.Family,
         typeName = i.TypeName, elementId = i.ElementId, ifcGuid = i.IfcGuid, model = i.Model, level = i.Level, layer = i.Layer,
@@ -416,7 +432,7 @@ public sealed class ViewerApi : IDisposable
         });
     }
 
-    static object Properties(NwdDocument d, int node)
+    internal static object Properties(NwdDocument d, int node)
     {
         bool revit = d.Item(node).IsRevit;
         return d.PropertiesOf(node).Select(c => new
@@ -433,10 +449,12 @@ public sealed class ViewerApi : IDisposable
         if (req?.Snapshots is { Count: > 0 } shots)
             snap = r => shots.TryGetValue(r.Id.ToString(), out var b64) && b64.Length > 0 ? DecodePng(b64) : null;
         string stem = Path.GetFileNameWithoutExtension(d.Path) + " clashes";
+        var now = req?.Compare == true ? NowForExport() : null;
+        if (now != null) stem += " checked";
         return format switch
         {
-            "xlsx" => new ApiResponse(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ClashTable.Xlsx(d, only), stem + ".xlsx"),
-            "csv" => new ApiResponse(200, "text/csv; charset=utf-8", ClashTable.Csv(d, only), stem + ".csv"),
+            "xlsx" => new ApiResponse(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ClashTable.Xlsx(d, only, now), stem + ".xlsx"),
+            "csv" => new ApiResponse(200, "text/csv; charset=utf-8", ClashTable.Csv(d, only, now), stem + ".csv"),
             "bcf" => new ApiResponse(200, "application/octet-stream", BcfWriter.Write(d, only, snap), stem + ".bcfzip"),
             "html" => new ApiResponse(200, "text/html; charset=utf-8", HtmlReport.Write(d, only, snap), stem + ".html"),
             _ => ApiResponse.Error(400, "Unknown export format."),
@@ -452,6 +470,7 @@ public sealed class ViewerApi : IDisposable
 
     public void Dispose()
     {
+        CloseAfter();
         lock (gate) { generation++; doc?.Dispose(); doc = null; }
     }
 }

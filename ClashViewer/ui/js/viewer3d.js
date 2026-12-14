@@ -40,6 +40,7 @@ const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 let disc = null;
 let ring = null;
 let pivot = null;
+let handle = null;
 function spriteTexture(draw) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
@@ -67,6 +68,13 @@ function ringTexture() {
     g.beginPath(); g.arc(32, 32, 27, 0, 2 * Math.PI); g.lineWidth = 4; g.strokeStyle = '#1565c0'; g.stroke();
   });
 }
+// a handle on a face of the section box: a blue square with a white edge
+function handleTexture() {
+  return handle ||= spriteTexture((g) => {
+    g.fillStyle = '#ffffff'; g.fillRect(6, 6, 52, 52);
+    g.fillStyle = '#1565c0'; g.fillRect(13, 13, 38, 38);
+  });
+}
 const Z = new THREE.Vector3(0, 0, 1);
 // Navisworks draws an orthographic view without cutting at the camera: things behind the saved
 // camera position show too. The camera is placed this far back along its direction instead.
@@ -75,6 +83,7 @@ const MAX_TILT = Math.asin(0.9995);   // how close to straight up or down turnin
 const ZOOM_STEP = 0.8;        // one wheel notch: this much of the way to what is under the mouse is left
 const MIN_ZOOM_STEP = 0.05;   // metres: zooming keeps going (through a surface) however close it is
 const EMPTY_DEPTH = 2;        // metres: the pace of zooming where nothing is under the mouse
+const HANDLE_PX = 11;         // how near (CSS pixels) a click must be to a section box handle to drag it
 const FLY_KEYS = { KeyW: 1, KeyS: 1, KeyA: 1, KeyD: 1, KeyQ: 1, KeyE: 1 };
 
 export class Viewer3D {
@@ -108,7 +117,9 @@ export class Viewer3D {
     this.items = [];
     this.context = [];
     this.halfHeight = 5;    // orthographic view: half the height at zoom 1
-    this.listeners = { idle: [], moved: [], resize: [], render: [], markerclick: [] };
+    this.listeners = { idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], boxchange: [], boxdone: [] };
+    this.noFly = false;      // a view that follows another (Compare) does not fly by itself
+    this.boxEditing = false; // the section box shows a handle on each face, to drag
     this.markerList = [];
     this.pivot = null;       // the point the view turns around, set by clicking (view coordinates); null: the middle of the view
     this.clashPoint = null;  // the clash point of the one clash shown (model coordinates)
@@ -129,6 +140,7 @@ export class Viewer3D {
       canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
       this.controls.addEventListener('change', () => { this.render(); if (!this.applying) this.emit('moved'); });
       this.controls.addEventListener('end', () => this.idleSoon());
+      this.bindBoxHandles(canvas);
       this.bindTurning(canvas);
       this.bindZoom(canvas);
       this.bindFlying();
@@ -136,6 +148,9 @@ export class Viewer3D {
       this.resize();
     }
   }
+
+  /** Model units per metre of the file shown (3.28 in a file in feet): sizes in metres are scaled by it. */
+  get unit() { return Viewer3D.unit; }
 
   on(event, cb) { this.listeners[event].push(cb); }
   emit(event, ...args) { for (const cb of this.listeners[event]) cb(...args); }
@@ -180,6 +195,7 @@ export class Viewer3D {
     this.clip.length = 0;
     this.box = null;
     this.boxLines = null;
+    this.boxHandles = null;
     this.markerList = [];
     this.markerDots = this.markerFocus = this.pivotMark = null;
     this.pivot = null;
@@ -252,6 +268,7 @@ export class Viewer3D {
 
   /** Section planes in model coordinates: [px, py, pz, nx, ny, nz], keeping the side the normal points to; box: { min, max }. */
   setSections(planes, box) {
+    this.planes = planes || [];
     this.clip.length = 0;
     for (const p of planes || []) {
       const n = new THREE.Vector3(p[3], p[4], p[5]).normalize();
@@ -263,19 +280,175 @@ export class Viewer3D {
       this.boxLines.material.dispose();
       this.boxLines = null;
     }
-    this.box = box || null;
+    this.box = box ? { min: box.min.slice(), max: box.max.slice() } : null;
     if (box) {
-      const lo = this.local(box.min), hi = this.local(box.max);
-      for (const [x, y, z, c] of [[1, 0, 0, -lo.x], [-1, 0, 0, hi.x], [0, 1, 0, -lo.y], [0, -1, 0, hi.y], [0, 0, 1, -lo.z], [0, 0, -1, hi.z]]) {
-        this.clip.push(new THREE.Plane(new THREE.Vector3(x, y, z), c));
+      for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        this.clip.push(new THREE.Plane(new THREE.Vector3(x, y, z), 0));
       }
-      const g = new THREE.EdgesGeometry(new THREE.BoxGeometry(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z));
-      g.translate((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
-      this.boxLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x1565c0, transparent: true, opacity: 0.75 }));
+      this.boxLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x1565c0, transparent: true, opacity: 0.75 }));
       this.overlay.add(this.boxLines);
+      this.placeBox();
     }
+    this.showBoxHandles();
     for (const m of [...this.items, ...this.context]) { m.material.clippingPlanes = this.clip; m.material.needsUpdate = true; }
     this.render();
+  }
+
+  /** Move the faces of the section box (model coordinates), cheaply: while a face is dragged. */
+  moveBox(box) {
+    if (!this.box || !box) { this.setSections(this.planes, box); return; }
+    this.box = { min: box.min.slice(), max: box.max.slice() };
+    this.placeBox();
+    this.showBoxHandles();
+    this.render();
+  }
+
+  /** Put the box's cutting planes, outline and handles where this.box is. */
+  placeBox() {
+    const lo = this.local(this.box.min), hi = this.local(this.box.max);
+    const cut = this.clip.slice(-6);
+    [-lo.x, hi.x, -lo.y, hi.y, -lo.z, hi.z].forEach((c, k) => { cut[k].constant = c; });
+    const g = new THREE.EdgesGeometry(new THREE.BoxGeometry(Math.max(1e-4, hi.x - lo.x), Math.max(1e-4, hi.y - lo.y), Math.max(1e-4, hi.z - lo.z)));
+    g.translate((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
+    this.boxLines.geometry.dispose();
+    this.boxLines.geometry = g;
+  }
+
+  // ---------- dragging a face of the section box ----------
+
+  /** Show a handle on each face of the section box, to drag that face in or out. */
+  setBoxEditing(on) {
+    this.boxEditing = on;
+    this.showBoxHandles();
+    this.render();
+  }
+
+  /** The middle of each face of the box (view coordinates), with its outward direction: +x, -x, +y, -y, +z, -z. */
+  boxFaces() {
+    if (!this.box) return [];
+    const lo = this.local(this.box.min), hi = this.local(this.box.max);
+    const c = lo.clone().add(hi).multiplyScalar(0.5);
+    return [0, 1, 2].flatMap((k) => [1, -1].map((sign) => {
+      const p = c.clone();
+      p.setComponent(k, sign > 0 ? hi.getComponent(k) : lo.getComponent(k));
+      const n = new THREE.Vector3();
+      n.setComponent(k, sign);
+      return { axis: k, sign, point: p, normal: n };
+    }));
+  }
+
+  showBoxHandles() {
+    if (this.boxHandles) {
+      this.overlay.remove(this.boxHandles);
+      this.boxHandles.geometry.dispose();
+      this.boxHandles.material.dispose();
+      this.boxHandles = null;
+    }
+    if (!this.box || !this.boxEditing) return;
+    const faces = this.boxFaces();
+    const pos = new Float32Array(faces.length * 3);
+    faces.forEach((f, i) => { pos[3 * i] = f.point.x; pos[3 * i + 1] = f.point.y; pos[3 * i + 2] = f.point.z; });
+    this.boxHandles = this.points(pos, null, 15, handleTexture(), 24);
+    this.boxHandles.userData.clashPoints = false;
+  }
+
+  /** The face handle under a spot on the canvas (CSS pixels), or -1. */
+  pickHandle(x, y) {
+    if (!this.box || !this.boxEditing) return -1;
+    let best = -1, bestD = HANDLE_PX * HANDLE_PX;
+    this.boxFaces().forEach((f, i) => {
+      const s = this.toScreen(this.world(f.point));
+      if (!s) return;
+      const d = (s.x - x) ** 2 + (s.y - y) ** 2;
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+
+  /**
+   * Dragging a handle moves that face along its direction (the others stay put); 'boxchange' tells of
+   * each step and 'boxdone' of the end, with the box in model coordinates. This listens before the
+   * turning and panning, so a drag that starts on a handle does nothing else.
+   */
+  bindBoxHandles(canvas) {
+    let drag = null;
+    const spot = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !this.boxEditing) return;
+      const p = spot(e);
+      const i = this.pickHandle(p.x, p.y);
+      if (i < 0) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const f = this.boxFaces()[i];
+      // how many pixels one unit along the face's direction moves on screen, and which way
+      const a = this.toScreen(this.world(f.point)), b = this.toScreen(this.world(f.point.clone().add(f.normal)));
+      if (!a || !b) return;
+      const dir = { x: b.x - a.x, y: b.y - a.y };
+      const len2 = dir.x * dir.x + dir.y * dir.y;
+      if (len2 < 1e-6) return;   // looking straight along the face's direction: it cannot be dragged from here
+      canvas.setPointerCapture(e.pointerId);
+      drag = { face: f, start: p, dir, len2, box: { min: this.box.min.slice(), max: this.box.max.slice() }, id: e.pointerId };
+    }, { capture: true });
+    canvas.addEventListener('pointermove', (e) => {
+      const p = spot(e);
+      if (!drag) {
+        if (this.boxEditing && !e.buttons) canvas.classList.toggle('on-handle', this.pickHandle(p.x, p.y) >= 0);
+        return;
+      }
+      e.stopImmediatePropagation();
+      const t = ((p.x - drag.start.x) * drag.dir.x + (p.y - drag.start.y) * drag.dir.y) / drag.len2;
+      const { axis, sign } = drag.face;
+      const box = { min: drag.box.min.slice(), max: drag.box.max.slice() };
+      const least = 0.02 * this.unit;   // the box keeps a little thickness
+      if (sign > 0) box.max[axis] = Math.max(box.min[axis] + least, drag.box.max[axis] + t);
+      else box.min[axis] = Math.min(box.max[axis] - least, drag.box.min[axis] - t);
+      drag.now = box;
+      this.moveBox(box);
+      this.emit('boxchange', box);
+    }, { capture: true });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      e.stopImmediatePropagation();
+      const box = drag.now;
+      drag = null;
+      canvas.classList.remove('on-handle');
+      if (box) this.emit('boxdone', box);
+    };
+    canvas.addEventListener('pointerup', end, { capture: true });
+    canvas.addEventListener('pointercancel', end, { capture: true });
+  }
+
+  // ---------- following another view (Compare: the newer file next to the clash report) ----------
+
+  /** Use the same model origin as another view, so cameras can be copied between them. */
+  shareOrigin(other) {
+    this.origin = other.origin.slice();
+    this.hasOrigin = true;
+  }
+
+  /** Look exactly as another view (of the same origin) does: camera, what it orbits around and its pivot. */
+  copyView(other) {
+    const next = other.camera === other.ortho ? this.ortho : this.persp;
+    this.halfHeight = other.halfHeight;
+    this.persp.fov = other.persp.fov;
+    this.persp.zoom = other.persp.zoom;
+    this.ortho.zoom = other.ortho.zoom;
+    this.switchCamera(next);
+    this.updateProjection();
+    next.position.copy(other.camera.position);
+    next.quaternion.copy(other.camera.quaternion);
+    this.pivot = other.pivot ? other.pivot.clone() : null;
+    this.applying = true;
+    if (this.controls) {
+      this.controls.target.copy(other.controls.target);
+      this.controls.update();
+      // the controls aim the camera at the target: keep the other view's exact direction
+      next.quaternion.copy(other.camera.quaternion);
+    }
+    this.applying = false;
+    this.render();
+    this.idleSoon();
   }
 
   local(a) { return new THREE.Vector3(a[0] - this.origin[0], a[1] - this.origin[1], a[2] - this.origin[2]); }
@@ -491,12 +664,13 @@ export class Viewer3D {
       const depth = this.controls.target.clone().sub(cam.position).dot(dir);
       // how far along the mouse's ray: to what is under it, or else (empty space) to the depth the view
       // orbits at, but at least a couple of metres
-      const dist = hit ? hit.clone().sub(cam.position).dot(d) : Math.max(depth, EMPTY_DEPTH) / cos;
-      const move = scale < 1 ? Math.max(dist * (1 - scale), MIN_ZOOM_STEP) : -Math.max(dist * (scale - 1), MIN_ZOOM_STEP);
+      const u = this.unit;
+      const dist = hit ? hit.clone().sub(cam.position).dot(d) : Math.max(depth, EMPTY_DEPTH * u) / cos;
+      const move = scale < 1 ? Math.max(dist * (1 - scale), MIN_ZOOM_STEP * u) : -Math.max(dist * (scale - 1), MIN_ZOOM_STEP * u);
       cam.position.addScaledVector(d, move);
       // orbit and pan at the depth of what is under the mouse (panning keeps it under the mouse)
       const ahead = hit ? hit.clone().sub(cam.position).dot(dir) : depth - move * d.dot(dir);
-      const at = hit ? Math.max(0.3, ahead > 0.05 ? ahead : 0.3) : Math.max(EMPTY_DEPTH, ahead);
+      const at = hit ? Math.max(0.3 * u, ahead > 0.05 * u ? ahead : 0.3 * u) : Math.max(EMPTY_DEPTH * u, ahead);
       this.controls.target.copy(cam.position).addScaledVector(dir, at);
     }
     this.controls.update();
@@ -513,7 +687,7 @@ export class Viewer3D {
     const c = this.zoomCache, z = this.zoomed, cam = this.camera;
     const kept = c && z && z.cam === cam && c.serial === this.modelSerial && Math.abs(c.x - x) < 3 && Math.abs(c.y - y) < 3
       && cam.position.distanceToSquared(z.pos) < 1e-12 && cam.quaternion.angleTo(z.quat) < 1e-9
-      && c.point && c.point.clone().sub(cam.position).dot(cam.getWorldDirection(new THREE.Vector3())) > MIN_ZOOM_STEP;
+      && c.point && c.point.clone().sub(cam.position).dot(cam.getWorldDirection(new THREE.Vector3())) > MIN_ZOOM_STEP * this.unit;
     if (kept) return c.point;
     const point = this.raycast(x, y);
     this.zoomCache = { x, y, point, serial: this.modelSerial };
@@ -529,7 +703,7 @@ export class Viewer3D {
     this.flyKeys = keys;
     const typing = (e) => e.target?.closest?.('input, select, textarea, [contenteditable]');
     window.addEventListener('keydown', (e) => {
-      if (!FLY_KEYS[e.code]) return;
+      if (!FLY_KEYS[e.code] || this.noFly) return;
       if (e.ctrlKey || e.metaKey || e.altKey || typing(e) || document.querySelector('dialog[open]') || !this.shown()) return;
       e.preventDefault();
       this.fast = e.shiftKey;
@@ -551,8 +725,9 @@ export class Viewer3D {
     const dir = cam.getWorldDirection(new THREE.Vector3());
     const ahead = hit ? hit.clone().sub(cam.position).dot(dir) : this.controls.target.clone().sub(cam.position).dot(dir);
     const ortho = cam === this.ortho;
-    const size = ortho ? this.halfHeight / cam.zoom : Math.max(0.5, ahead);
-    this.flight = { speed: Math.min(40, Math.max(0.6, size * 0.6)), last: performance.now(), start: performance.now() };
+    const u = this.unit;
+    const size = ortho ? this.halfHeight / cam.zoom : Math.max(0.5 * u, ahead);
+    this.flight = { speed: Math.min(40 * u, Math.max(0.6 * u, size * 0.6)), last: performance.now(), start: performance.now() };
     this.pivot = null;
     this.hidePivot(0);
     const step = (t) => {
@@ -604,9 +779,10 @@ export class Viewer3D {
     // the controls zoom towards, and pan with, a point straight ahead at the pivot's depth
     const dir = this.camera.getWorldDirection(new THREE.Vector3());
     const depth = p.clone().sub(this.camera.position).dot(dir);
-    if (depth > 0.05) this.setPivotDistance(depth, true);
+    if (depth > 0.05 * this.unit) this.setPivotDistance(depth, true);
     this.showPivot();
     this.hidePivot(900);
+    this.emit('pivot', point);
   }
 
   /** The nearest surface under a spot on the canvas (CSS pixels), in view coordinates; null for none. */
@@ -653,7 +829,7 @@ export class Viewer3D {
     const box = new THREE.Box3();
     for (const p of points) box.expandByPoint(v3(p));
     const center = box.getCenter(new THREE.Vector3());
-    const radius = Math.max(minRadius, box.getSize(new THREE.Vector3()).length() / 2 * 1.15);
+    const radius = Math.max(minRadius * this.unit, box.getSize(new THREE.Vector3()).length() / 2 * 1.15);
     const fov = Math.PI * 50 / 180;
     const half = Math.min(fov / 2, Math.atan(Math.tan(fov / 2) * this.aspect));
     const dir = new THREE.Vector3(-0.55, -0.75, -1).normalize();
@@ -696,9 +872,9 @@ export class Viewer3D {
       // orbit around the target, but keep looking exactly the saved way
       const t = this.local(cam.target);
       const along = t.clone().sub(pos).dot(dir);
-      target = pos.clone().addScaledVector(dir, cam.orthographic ? along : Math.max(0.5, along));
+      target = pos.clone().addScaledVector(dir, cam.orthographic ? along : Math.max(0.5 * this.unit, along));
     } else {
-      target = pos.clone().addScaledVector(dir, cam.distance > 0 ? cam.distance : (cam.orthographic ? 0 : 10));
+      target = pos.clone().addScaledVector(dir, cam.distance > 0 ? cam.distance : (cam.orthographic ? 0 : 10 * this.unit));
     }
     next.position.copy(cam.orthographic ? target.clone().addScaledVector(dir, -ORTHO_BACK) : pos);
     this.applying = true;
@@ -795,7 +971,7 @@ export class Viewer3D {
     if (!box || box.isEmpty()) return;
     this.pivot = null;
     const center = box.getCenter(new THREE.Vector3());
-    const radius = Math.max(0.3, box.getSize(new THREE.Vector3()).length() / 2);
+    const radius = Math.max(0.3 * this.unit, box.getSize(new THREE.Vector3()).length() / 2);
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
     this.applying = true;
@@ -834,6 +1010,8 @@ export class Viewer3D {
   }
 }
 
+Viewer3D.unit = 1;
+
 /**
  * Cameras for one clash. focus: a close view of the two items from the direction of the Navisworks
  * viewpoint; saved: the Navisworks viewpoint itself (null when the clash has none).
@@ -847,7 +1025,8 @@ export function clashCameras(viewer, detail) {
     return box.isEmpty() ? Infinity : box.getSize(new THREE.Vector3()).length();
   });
   const smaller = Math.min(...sizes);
-  const radius = Number.isFinite(smaller) ? Math.min(6, Math.max(1.5, 1.2 * smaller)) : 2;
+  const u = viewer.unit;
+  const radius = Number.isFinite(smaller) ? Math.min(6 * u, Math.max(1.5 * u, 1.2 * smaller)) : 2 * u;
   const fov = Math.PI * 50 / 180;
   const dir = v3(vp ? vp.direction : [-1, -1.2, -0.9]).normalize();
   const dist = radius / Math.sin(fov / 2);
