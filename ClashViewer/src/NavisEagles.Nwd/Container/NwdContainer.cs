@@ -162,18 +162,25 @@ public sealed class NwdContainer : IDisposable
 /// <summary>
 /// Index stored after the chunks of a chunked section. Two layouts are known:
 /// [n, n compressed sizes] (properties) and [nBlobs, n, n compressed sizes, nBlobs blob sizes] (geometry).
+/// Either may be padded with zeros to a multiple of 8 bytes.
 /// </summary>
 public sealed record ChunkIndex(uint[] CompressedSizes, uint[]? BlobSizes)
 {
     public static ChunkIndex Parse(byte[] b)
     {
+        if (b.Length < 4) throw new InvalidDataException("Unknown chunk index layout (empty).");
+        // the index fills the bytes exactly, or up to the next multiple of 8 with zeros after it
+        bool Fits(long used) => used <= b.Length && (used == b.Length || (b.Length == ((used + 7) & ~7L) && b.AsSpan((int)used).IndexOfAnyExcept((byte)0) < 0));
         uint a = BinaryPrimitives.ReadUInt32LittleEndian(b);
-        if (4 + 4L * a == b.Length)
+        if (Fits(4 + 4L * a))
             return new ChunkIndex(Read(b, 4, (int)a), null);
-        uint n = BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(4));
-        if (8 + 4L * n + 4L * a == b.Length)
-            return new ChunkIndex(Read(b, 8, (int)n), Read(b, 8 + 4 * (int)n, (int)a));
-        throw new InvalidDataException("Unknown chunk index layout.");
+        if (b.Length >= 8)
+        {
+            uint n = BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(4));
+            if (Fits(8 + 4L * n + 4L * a))
+                return new ChunkIndex(Read(b, 8, (int)n), Read(b, 8 + 4 * (int)n, (int)a));
+        }
+        throw new InvalidDataException($"Unknown chunk index layout ({b.Length} bytes, starting {a}).");
     }
 
     static uint[] Read(byte[] b, int off, int n)

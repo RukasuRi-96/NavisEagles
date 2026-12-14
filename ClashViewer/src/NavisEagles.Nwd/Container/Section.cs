@@ -221,6 +221,8 @@ public sealed class Reader
     public int I32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
     public float F32() => BinaryPrimitives.ReadSingleLittleEndian(Take(4));
     public uint PeekU32() { var p = pos; var v = U32(); pos = p; return v; }
+    /// <summary>The u32 <paramref name="ahead"/> u32s after the current one, without moving.</summary>
+    public uint PeekU32(int ahead) { var p = pos; pos += 4L * ahead; var v = U32(); pos = p; return v; }
     public void Align8() => pos = (pos + 7) & ~7L;
     public void Align4() => pos = (pos + 3) & ~3L;
     public double F64() { Align8(); return BinaryPrimitives.ReadDoubleLittleEndian(Take(8)); }
@@ -230,11 +232,14 @@ public sealed class Reader
     public Guid Guid() => new(Take(16));
 
     /// <summary>Length-prefixed UTF-8 string, padded to 4 bytes.</summary>
-    public string Str()
+    public string Str() => StrOfLength(U32());
+
+    /// <summary>A string whose length was read already. A length of -1 is a string left out: empty.</summary>
+    public string StrOfLength(uint length)
     {
-        int n = checked((int)U32());
-        if (n == 0) return "";
-        if (n > 1 << 24) throw new InvalidDataException($"string length {n} at {pos - 4:x}");
+        if (length == 0 || length == uint.MaxValue) return "";
+        if (length > 1 << 24) throw new InvalidDataException($"string length {length} at {pos - 4:x}");
+        int n = (int)length;
         string s = Encoding.UTF8.GetString(Take(n));
         pos += ((n + 3) & ~3) - n;
         return s;
@@ -242,7 +247,9 @@ public sealed class Reader
 
     public void SkipStr()
     {
-        int n = checked((int)U32());
+        uint n = U32();
+        if (n == uint.MaxValue) return;
+        if (n > 1 << 24) throw new InvalidDataException($"string length {n} at {pos - 4:x}");
         pos += (n + 3) & ~3;
     }
 

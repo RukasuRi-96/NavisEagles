@@ -200,7 +200,12 @@ async function loadDoc() {
   state.closedFolders.clear();
   state.folder = null;
   const total = doc.tests.reduce((a, t) => a + t.total, 0);
-  $('fileInfo').innerHTML = `<b title="${esc(doc.file)}">${esc(doc.name)}</b><span>${doc.tests.length} tests · ${total} clashes · ${doc.views} viewpoints</span>`;
+  const notes = doc.warnings.length
+    ? ` · <button type="button" class="file-warn" title="${esc(doc.warnings.join('\n'))}">⚠ ${doc.warnings.length === 1 ? '1 note' : `${doc.warnings.length} notes`}</button>`
+    : '';
+  $('fileInfo').innerHTML = `<b title="${esc(doc.file)}">${esc(doc.name)}</b><span>${doc.tests.length} tests · ${total} clashes · ${doc.views} viewpoints${notes}</span>`;
+  // what could not be read stays one click away after the message has gone
+  $('fileInfo').querySelector('.file-warn')?.addEventListener('click', () => toast(doc.warnings.join(' '), 15000));
   $('viewCount').textContent = doc.views;
   document.title = `${doc.name} - Clash Viewer`;
   if (!doc.tests.length && doc.views) state.screen = 'views';
@@ -212,7 +217,7 @@ async function loadDoc() {
   await views.reset(doc.views);
   setScreen(state.screen);
   renderTests();
-  if (doc.warnings.length) toast(doc.warnings.join(' '), 6000);
+  if (doc.warnings.length) toast(doc.warnings.join(' '), 10000);
   if (!doc.tests.length) {
     $('testName').textContent = doc.clashWarning ? 'The clash tests could not be read' : 'No clash tests in this file';
     $('testMeta').textContent = doc.clashWarning
@@ -476,7 +481,7 @@ function naturalCompare(a, b) {
 
 function matches(r, q) {
   if (!q) return true;
-  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.status, r.customStatus, r.groupStatus, r.priority, r.test, r.folder,
+  const hay = [r.name, r.group, r.level, r.assignedTo, r.approvedBy, r.description, r.status, r.customStatus, r.groupStatus, r.priority, r.test, r.folder,
     ...['item1', 'item2'].flatMap((k) => [r[k].name, r[k].elementId, r[k].category, r[k].family, r[k].typeName, r[k].model, r[k].layer, r[k].ifcGuid])]
     .join(' ').toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
@@ -1106,6 +1111,7 @@ function renderDetails(d) {
       <dt>Clash</dt><dd><b>${esc(s.name)}</b>${s.group ? ` <span class="muted">in group ${esc(s.group)}</span>` : ''}</dd>
       <dt>Status</dt><dd><span class="status"><span class="dot s-${s.status}"></span>${s.status}</span>${s.customStatus ? ` <span class="custom-status">${esc(s.customStatus)}</span>` : ''}</dd>
       ${kv('Group status', s.groupStatus)}
+      ${kv('Description', s.description)}
       ${s.priority ? `<dt>Priority</dt><dd><span class="priority p-${esc(s.priority)}">${esc(s.priority)}</span>${s.group ? ' <span class="muted">(set on the group)</span>' : ''}</dd>` : ''}
       ${kv('Distance', mm(s.distance, 1))}
       ${kv('Level', s.level)}

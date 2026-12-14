@@ -75,6 +75,8 @@ public sealed partial class NwdDocument : IDisposable
         var sw = Stopwatch.StartNew();
         void Mark(string what) { Timings[what] = sw.Elapsed.TotalSeconds; sw.Restart(); }
 
+        // Every part is read on its own: one that is in a form this version does not know only adds a
+        // warning, so the clash list (or whatever else could be read) still opens.
         progress?.Report(new("Reading clash tests", 0.02));
         var clashEntry = Container.Find("LcOpClashElement");
         if (clashEntry != null)
@@ -84,10 +86,10 @@ public sealed partial class NwdDocument : IDisposable
                 Clashes = ClashReader.Read(Container.ReadAll(clashEntry));
                 if (Clashes.Warning != null) Warnings.Add(Clashes.Warning);
             }
-            catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or System.Text.DecoderFallbackException)
+            catch (Exception e) when (e is not OperationCanceledException)
             {
                 // the model and viewpoints are still worth showing
-                Clashes = new ClashData { Warning = $"The clash tests in this file are in a form this version cannot read yet. (details: {e.Message})" };
+                Clashes = new ClashData { Warning = $"The clash tests in this file are in a form this version cannot read yet. (details: {Describe(e)})" };
                 Warnings.Add(Clashes.Warning);
             }
         }
@@ -96,44 +98,57 @@ public sealed partial class NwdDocument : IDisposable
 
         var viewsEntry = Container.Find("LcOpSavedViewsElement");
         if (viewsEntry != null)
-        {
-            Views = SavedViews.Read(Container.ReadAll(viewsEntry));
-            if (Views.Warning != null) Warnings.Add(Views.Warning);
-        }
+            Try("The saved viewpoints", "", () =>
+            {
+                Views = SavedViews.Read(Container.ReadAll(viewsEntry));
+                if (Views.Warning != null) Warnings.Add(Views.Warning);
+            });
         Mark("views");
 
         progress?.Report(new("Reading the selection tree", 0.08));
-        var treeEntry = Container.Find("LcOpNwdLogicalHierarchy") ?? throw new InvalidDataException("The file has no selection tree.");
-        Tree = Hierarchy.Parse(Container.ReadAll(treeEntry));
+        var treeEntry = Container.Find("LcOpNwdLogicalHierarchy");
+        Tree = Hierarchy.Empty();
+        if (treeEntry == null) Warnings.Add("The file has no selection tree; clashes show no object details.");
+        else if (!Try("The selection tree", "; clashes show no object details", () => Tree = Hierarchy.Parse(Container.ReadAll(treeEntry))))
+            Tree = Hierarchy.Empty();
+        if (Tree.Truncated != null) Warnings.Add(Tree.Truncated + "; clashes on the objects past them show no details.");
         Mark("tree");
 
         var propEntry = Container.Find("LcOaPartitionProps");
-        if (propEntry != null)
+        if (propEntry == null) Warnings.Add("The file has no object properties.");
+        else if (Tree.Count > 0)
         {
             progress?.Report(new("Indexing properties", 0.15));
             long expected = 0;
             foreach (var c in Tree.AttributeCountsPerChunk) expected += c;
-            if (expected != Tree.TotalSlots)
+            if (expected != Tree.TotalSlots && Tree.Truncated == null)
                 Warnings.Add($"Property count mismatch ({expected} listed, {Tree.TotalSlots} in the tree); properties may be wrong.");
-            var section = Container.Open(propEntry, 48L << 20);
-            Properties = PropertyStore.Index(section, (int)Math.Min(expected, Tree.TotalSlots), Tree.AttributeCountsPerChunk,
-                new Progress<double>(f => progress?.Report(new("Indexing properties", 0.15 + 0.55 * f))));
+            Try("The object properties", "", () =>
+            {
+                var section = Container.Open(propEntry, 48L << 20);
+                Properties = PropertyStore.Index(section, (int)Math.Min(expected, Tree.TotalSlots), Tree.AttributeCountsPerChunk,
+                    new Progress<double>(f => progress?.Report(new("Indexing properties", 0.15 + 0.55 * f))));
+                if (Properties.Truncated != null) Warnings.Add(Properties.Truncated);
+            });
         }
-        else Warnings.Add("The file has no object properties.");
         Mark("properties");
 
-        if (loadGeometry)
+        if (loadGeometry && Tree.Count > 0)
         {
             progress?.Report(new("Reading geometry placement", 0.72));
             var fragEntry = Container.Find("LcOpNwdFragments");
             var geoEntry = Container.Find("LcOpNwdGeometry");
             if (fragEntry != null && geoEntry != null)
             {
-                Fragments = Fragments.Parse(Container.ReadAll(fragEntry), Tree.Count);
-                var idx = Container.ReadChunkIndex(geoEntry);
-                if (idx.BlobSizes != null)
-                    Geometry = new GeometryStore(Container.Open(geoEntry, 96L << 20), idx.BlobSizes);
-                else Warnings.Add("Unknown geometry index; the 3D view is not available.");
+                bool ok = Try("The geometry", "; the 3D view is not available", () =>
+                {
+                    Fragments = Fragments.Parse(Container.ReadAll(fragEntry), Tree.Count);
+                    var idx = Container.ReadChunkIndex(geoEntry);
+                    if (idx.BlobSizes != null)
+                        Geometry = new GeometryStore(Container.Open(geoEntry, 96L << 20), idx.BlobSizes);
+                    else Warnings.Add("Unknown geometry index; the 3D view is not available.");
+                });
+                if (!ok) { Fragments = null; Geometry = null; }
             }
             else Warnings.Add("The file has no geometry; the 3D view is not available.");
             Mark("geometry");
@@ -144,10 +159,25 @@ public sealed partial class NwdDocument : IDisposable
         progress?.Report(new("Ready", 1));
     }
 
+    /// <summary>Runs one part of the loading; if it fails, adds a warning ("{what} could not be read ...{after}").</summary>
+    bool Try(string what, string after, Action read)
+    {
+        try { read(); return true; }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Warnings.Add($"{what} could not be read ({Describe(e)}){after}.");
+            return false;
+        }
+    }
+
+    static string Describe(Exception e) => e is InvalidDataException ? e.Message.TrimEnd('.') : $"{e.GetType().Name}: {e.Message.TrimEnd('.')}";
+
     public List<PropertyCategory> PropertiesOf(int node)
     {
-        if (Properties == null || node < 0 || node >= Tree.Count) return new();
-        return Properties.Read(Tree.FirstSlot(node), Tree.SlotCount(node));
+        if (node < 0 || node >= Tree.Count) return new();
+        var list = Properties?.Read(Tree.FirstSlot(node), Tree.SlotCount(node)) ?? new();
+        list.AddRange(Tree.InlineCategories(node));
+        return list;
     }
 
     /// <summary>Summary of a model object; Revit fields come from the object or the nearest related node that has them.</summary>
@@ -170,19 +200,27 @@ public sealed partial class NwdDocument : IDisposable
             foreach (var a in Tree.Ancestors(node))
                 if (Tree.ClassName(a).Equals("Layer", StringComparison.OrdinalIgnoreCase)) { info.Layer = Tree.Name(a); break; }
 
-            foreach (var n in RelatedNodes(node))
+            try
             {
-                var cats = PropertiesOf(n);
-                Fill(info, cats);
-                if (info.ElementId.Length > 0 || info.Handle.Length > 0) break;
+                foreach (var n in RelatedNodes(node))
+                {
+                    var cats = PropertiesOf(n);
+                    Fill(info, cats);
+                    if (info.ElementId.Length > 0 || info.Handle.Length > 0) break;
+                }
+            }
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException)
+            {
+                // properties in a form this version cannot read: the name and model file are still shown
             }
             // models published from Autodesk Docs have no category or family property:
-            // their tree is file > category > family > type > element
-            if (Tree.ClassInternalName(node).StartsWith("LcSvf", StringComparison.Ordinal) && path.Count >= 5)
+            // their tree is file > category > family > type > element (the file can be inside another)
+            var inFile = part >= 0 ? path.GetRange(path.IndexOf(part), path.Count - path.IndexOf(part)) : path;
+            if (Tree.ClassInternalName(node).StartsWith("LcSvf", StringComparison.Ordinal) && inFile.Count >= 5)
             {
-                if (info.Category.Length == 0) info.Category = Tree.Name(path[1]);
-                if (info.Family.Length == 0) info.Family = Tree.Name(path[2]);
-                if (info.TypeName.Length == 0) info.TypeName = Tree.Name(path[3]);
+                if (info.Category.Length == 0) info.Category = Tree.Name(inFile[1]);
+                if (info.Family.Length == 0) info.Family = Tree.Name(inFile[2]);
+                if (info.TypeName.Length == 0) info.TypeName = Tree.Name(inFile[3]);
             }
             itemCache[node] = info;
             return info;
@@ -197,7 +235,7 @@ public sealed partial class NwdDocument : IDisposable
         int k = 0;
         foreach (var a in Tree.Ancestors(node))
         {
-            if (Tree.Depth(a) == 0 || ++k > 3) break;
+            if (Tree.IsPartition(a) || ++k > 3) break;
             yield return a;
         }
     }

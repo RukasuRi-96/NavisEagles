@@ -39,8 +39,22 @@ public sealed class Hierarchy
     public int SubtreeEnd(int i) => subtreeEnd[i];
     public int FirstSlot(int i) => firstSlot[i];
     public int SlotCount(int i) => nullAttrs[i];
-    /// <summary>The model file (partition) node above i.</summary>
+    /// <summary>The model file (partition) node i belongs to: the nearest at or above it (model files can hold model files).</summary>
     public int PartitionOf(int i) => partitionOf[i];
+    public bool IsPartition(int i) => classes[i] == ClassPartition;
+
+    /// <summary>The model files that hold objects: partitions with no partition inside them.</summary>
+    public List<int> ModelFiles()
+    {
+        var inner = new HashSet<int>();
+        for (int i = 0; i < Count; i++)
+            if (IsPartition(i)) for (int p = parents[i]; p >= 0; p = parents[p]) if (IsPartition(p)) inner.Add(p);
+        return Enumerable.Range(0, Count).Where(i => IsPartition(i) && !inner.Contains(i)).ToList();
+    }
+
+    /// <summary>Property categories stored in the selection tree itself, not in the property section (seen on models appended to an NWD).</summary>
+    public IReadOnlyList<PropertyCategory> InlineCategories(int i) => inline.TryGetValue(i, out var l) ? l : [];
+    readonly Dictionary<int, List<PropertyCategory>> inline = new();
 
     public IEnumerable<int> Children(int i)
     {
@@ -66,9 +80,21 @@ public sealed class Hierarchy
     readonly Dictionary<uint, object> objs = new();
     uint maxId;
     Reader r = null!;
+    byte[] bytes = [];
+    // a model file (partition) ends with data on where it came from (a file, or a link to a model on
+    // Autodesk Docs), not read here: what comes next starts with the next new object
+    bool trailer;
 
     sealed record ClassNameObj(string User, string Internal);
     sealed record NodeObj(int Index);
+
+    /// <summary>A tree with no objects, for a file whose tree could not be read.</summary>
+    public static Hierarchy Empty()
+    {
+        var h = new Hierarchy();
+        h.Finish();
+        return h;
+    }
 
     public static Hierarchy Parse(byte[] data)
     {
@@ -79,6 +105,7 @@ public sealed class Hierarchy
 
     void ParseAll(byte[] data)
     {
+        bytes = data;
         r = new Reader(new Section(data), 0);
         uint n = r.U32();
         var counts = new uint[n];
@@ -86,22 +113,53 @@ public sealed class Hierarchy
         AttributeCountsPerChunk = counts;
         r.U32();
         uint partitions = r.U32();
-        Span<byte> pat = stackalloc byte[8];
-        for (int i = 0; i < partitions; i++)
+        try
         {
-            if (i > 0)
+            for (int i = 0; i < partitions; i++)
             {
-                // skip the previous partition's trailer: the next partition is the next new object
-                BinaryPrimitives.WriteUInt32LittleEndian(pat, maxId + 1);
-                BinaryPrimitives.WriteUInt32LittleEndian(pat[4..], ClassPartition);
-                int at = data.AsSpan((int)r.Pos).IndexOf(pat);
-                if (at < 0) throw new InvalidDataException($"Model {i + 1} of {partitions} not found in the selection tree.");
-                r.Pos += at;
+                SkipTrailer($"Model {i + 1} of {partitions}");
+                Ptr(-1, 0);
             }
-            Ptr(-1, 0);
+        }
+        catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or KeyNotFoundException or IndexOutOfRangeException or OverflowException)
+        {
+            // keep the objects read so far: clashes on objects past them show no details
+            if (names.Count == 0) throw;
+            Truncated = $"Only {names.Count:N0} objects of the selection tree could be read ({e.Message})";
         }
         Finish();
         objs.Clear();
+        bytes = [];
+    }
+
+    /// <summary>Set when only part of the tree could be read: what went wrong.</summary>
+    public string? Truncated { get; private set; }
+
+    /// <summary>
+    /// After a model file's trailer, move on to the next node: the next new object of a node class. The
+    /// trailer can hold new objects of its own (a file's lights, say), so its id can be a little higher.
+    /// </summary>
+    void SkipTrailer(string what)
+    {
+        if (!trailer) return;
+        trailer = false;
+        var data = bytes.AsSpan();
+        for (long p = r.Pos; p + 16 <= data.Length; p += 4)
+        {
+            uint id = BinaryPrimitives.ReadUInt32LittleEndian(data[(int)p..]);
+            if (id <= maxId || id > maxId + 256) continue;
+            uint cls = BinaryPrimitives.ReadUInt32LittleEndian(data[(int)(p + 4)..]);
+            if (cls is not (ClassPartition or ClassGroup or ClassGeometry)) continue;
+            // a name follows (after a u32 for a model file): a plausible length
+            long at = p + 8 + (cls == ClassPartition ? 4 : 0);
+            if (at + 4 > data.Length) break;
+            uint len = BinaryPrimitives.ReadUInt32LittleEndian(data[(int)at..]);
+            if (len > 4096 || at + 4 + len > data.Length) continue;
+            r.Pos = p;
+            maxId = id - 1;
+            return;
+        }
+        throw new InvalidDataException($"{what} not found in the selection tree.");
     }
 
     object? Ptr(int parent, int depth)
@@ -109,7 +167,8 @@ public sealed class Hierarchy
         long start = r.Pos;
         uint a = r.U32();
         if (a == 0) return null;
-        if (a == 1) return objs[r.U32()];
+        // a reference: to an object read before (or, in a trailer skipped, unknown: no class name)
+        if (a == 1) return objs.GetValueOrDefault(r.U32());
         uint cls = r.U32();
         if (a > maxId) maxId = a;
         if (cls == 0x34)
@@ -133,40 +192,135 @@ public sealed class Hierarchy
             r.U32();
             uint nAttr = r.U32();
             int nulls = 0;
-            for (int k = 0; k < nAttr; k++) if (Attr()) nulls++;
+            for (int k = 0; k < nAttr; k++) if (Attr(idx)) nulls++;
             nullAttrs[idx] = nulls;
             if (cls != ClassGeometry)
             {
                 uint nc = r.U32();
-                for (int k = 0; k < nc; k++) Ptr(idx, depth + 1);
+                for (int k = 0; k < nc; k++)
+                {
+                    SkipTrailer($"Object {k + 1} of {nc} in {name}");
+                    Ptr(idx, depth + 1);
+                }
             }
+            if (cls == ClassPartition) trailer = true;
             return node;
         }
         throw new InvalidDataException($"Unknown selection tree object class 0x{cls:x} (id {a}) at 0x{start:x}.");
     }
 
     /// <summary>Reads one attribute slot. Returns true for an empty slot (its data is in the property section).</summary>
-    bool Attr()
+    bool Attr(int node)
     {
         long start = r.Pos;
         uint a = r.U32();
         if (a == 0) return true;
-        if (a == 1) { r.U32(); return false; }
+        if (a == 1)
+        {
+            if (objs.GetValueOrDefault(r.U32()) is PropertyCategory shared) AddInline(node, shared);
+            return false;
+        }
         uint cls = r.U32();
         if (a > maxId) maxId = a;
-        // inline transforms: 12 bytes, then (aligned) 0x27 a 3 x 4 matrix and a u32, or 0x29 a position
-        // and a rotation quaternion (seen on models published from Autodesk Docs)
-        if (cls is 0x27 or 0x29)
+        if (cls is PropertyStore.ClassCategory or PropertyStore.ClassId or PropertyStore.ClassLinks)
         {
-            r.Skip(12);
+            var cat = Category(cls);
+            objs[a] = cat;
+            AddInline(node, cat);
+            return false;
+        }
+        // inline objects: a name (or -1), two u32s, then (aligned) for transforms 0x27 a 3 x 4 matrix and
+        // a u32, 0x28 a position, 0x29 a position and a rotation quaternion (models published from Autodesk
+        // Docs); for a material 0x1f (models appended to an NWD) ambient, diffuse, specular and emissive
+        // colours, shininess and transparency
+        if (cls is 0x1f or 0x27 or 0x28 or 0x29)
+        {
+            r.SkipStr();
+            r.U32(); r.U32();
             r.Align8();
-            if (cls == 0x27) { r.Skip(96); r.U32(); }
-            else r.Skip(56);
+            switch (cls)
+            {
+                case 0x27: r.Skip(96); r.U32(); break;
+                case 0x28: r.Skip(24); break;
+                case 0x29: r.Skip(56); break;
+                default: r.Skip(112); break;
+            }
+            objs[a] = cls;
+            return false;
+        }
+        // a material (models appended to an NWD): a name, two u32s and its definition
+        if (cls == 0xc8)
+        {
+            r.SkipStr();
+            r.U32(); r.U32();
+            MaterialDefinition();
             objs[a] = cls;
             return false;
         }
         throw new InvalidDataException($"Unknown attribute class 0x{cls:x} (id {a}) at 0x{start:x}.");
     }
+
+    /// <summary>
+    /// A pointer to a material definition (class 0xb9, as in the geometry placement): JSON text, then
+    /// either a u32 (older files) or -1 and a list of the image files it uses.
+    /// </summary>
+    void MaterialDefinition()
+    {
+        long start = r.Pos;
+        uint a = r.U32();
+        if (a == 0) return;
+        if (a == 1) { r.U32(); return; }
+        uint cls = r.U32();
+        if (a > maxId) maxId = a;
+        if (cls != 0xb9) throw new InvalidDataException($"Unknown material class 0x{cls:x} (id {a}) at 0x{start:x}.");
+        if (r.PeekU32() == uint.MaxValue) { r.U32(); r.SkipStr(); r.U32(); }
+        else
+        {
+            r.SkipStr();
+            r.U32();
+            uint files = r.U32();
+            if (files > 10_000) throw new InvalidDataException($"{files} material images at 0x{r.Pos - 4:x}.");
+            for (int k = 0; k < files; k++) { r.SkipStr(); r.U32(); r.U32(); }
+        }
+        objs[a] = cls;
+    }
+
+    void AddInline(int node, PropertyCategory c)
+    {
+        if (!inline.TryGetValue(node, out var l)) inline[node] = l = new();
+        l.Add(c);
+    }
+
+    /// <summary>A property category in the tree: the same layout as in the property section.</summary>
+    PropertyCategory Category(uint cls)
+    {
+        r.SkipStr();
+        var (cn, ci) = ClassNameAt();
+        if (cls == PropertyStore.ClassId)
+        {
+            r.U32();
+            return new(cn, ci, [new Property("Value", "value", PropertyKind.Integer, (long)r.U64())]);
+        }
+        r.U32();
+        uint n = PropertyStore.Count(r);
+        var props = new List<Property>((int)n);
+        for (int k = 0; k < n; k++)
+        {
+            if (cls == PropertyStore.ClassLinks)
+            {
+                string name = r.Str(), url = r.Str();
+                ClassNameAt(); r.U32();
+                props.Add(new Property(name, name, PropertyKind.Text, url));
+                continue;
+            }
+            var (pn, pi) = ClassNameAt();
+            var (v, kind) = PropertyStore.ReadValue(r, ClassNameAt);
+            props.Add(new Property(pn, pi, kind, v));
+        }
+        return cls == PropertyStore.ClassLinks ? PropertyStore.Links(props) : new(cn, ci, props);
+    }
+
+    (string, string) ClassNameAt() => Ptr(-1, 0) is ClassNameObj c ? (c.User, c.Internal) : ("?", "?");
 
     void Finish()
     {
@@ -185,12 +339,9 @@ public sealed class Hierarchy
         for (int i = 0; i < n; i++) { firstSlot[i] = slot; slot += nullAttrs[i]; }
         TotalSlots = slot;
 
+        // the nearest model file at or above each node (a parent comes before its children)
         partitionOf = new int[n];
-        int current = -1;
         for (int i = 0; i < n; i++)
-        {
-            if (depths[i] == 0) current = i;
-            partitionOf[i] = current;
-        }
+            partitionOf[i] = classes[i] == ClassPartition ? i : parents[i] >= 0 ? partitionOf[parents[i]] : -1;
     }
 }

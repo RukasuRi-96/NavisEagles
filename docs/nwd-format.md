@@ -5,7 +5,12 @@ They were worked out by studying NWD files only, not Navisworks itself.
 The code in `ClashViewer/src/NavisEagles.Nwd` is the reference; the notes say where to look.
 
 All numbers are little-endian.
-Inside a section, `f64` and `u64` values are aligned to 8 bytes from the start of the section, and strings are a `u32` byte length followed by UTF-8, padded to 4 bytes.
+Inside a section, `f64` and `u64` values are aligned to 8 bytes from the start of the section, and strings are a `u32` byte length followed by UTF-8, padded to 4 bytes. A length of `−1` (`0xffffffff`) means no string.
+
+**Files seen so far:** three NWDs saved in Navisworks 2026 by one consultant, and one NWD that holds
+another NWD with 76 NWC files and 35 more NWC files appended to it, whose clash tests use the older layout below.
+Each new kind of file has needed some of the additions marked *(older or appended files)* below.
+Clash Viewer reads each part of a file separately, so a part it can't read is reported and the rest still opens.
 
 ## Container (`Container/NwdContainer.cs`)
 
@@ -17,6 +22,7 @@ Inside a section, `f64` and `u64` values are aligned to 8 bytes from the start o
   - Otherwise, if `extra` has 0 in its low 32 bits: one zlib stream.
   - Otherwise (`extra & 0xffffffff` = 4): chunked. The section begins with a `u32` chunk size, then zlib chunks, then a compressed index whose size is `extra >> 32`.
     The index is either `[n, n compressed sizes]` (properties) or `[blobs, n, n compressed sizes, blob sizes]` (geometry, 64 KB chunks).
+    Either may be followed by zeros up to a multiple of 8 bytes *(appended files)*.
 
 ## Sections used
 
@@ -43,9 +49,16 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
   `[class] [name] [comments] [GUID] [u32] [u32 count]` followed by its tests and sub-folders, with a class from `0x35` up.
   This is a guess from how the root and the viewpoint folders are stored; no file with test folders has been seen yet.
   If an entry can't be read, the tests read before it are kept and a warning says how many there are.
+- **Two layouts.** Files from Navisworks 2026 have custom statuses, group priorities and approval fields; older files
+  *(older or appended files)* have none of them. The reader tells them apart per test: after the test's status, a 2026
+  test has `u32, i32 −1` and then its child count, so its first child starts 12 bytes on; an older test's starts 4 bytes on.
+  When neither is clear, the test is read like the one before it.
 - A test holds its name, comments, GUID, saved viewpoint, Selection A and B, tolerance (m), rules, type, last run time (Unix seconds), status and its children.
 - A result holds the distance (m, negative for a hard clash), the two items as a leaf and a "composite" node (1-based pre-order node numbers in the selection tree), the clash point and box, the times found, approved and resolved, the status (0 New, 1 Active, 2 Reviewed, 3 Approved, 4 Resolved), the approver, the assignee and its viewpoint.
-  - The distance comes after `u32 0, i32 −1, u32 0`. Reading only the first two works whenever the distance's 8-byte alignment skips the third, which is why this was missed at first.
+  - Before the distance comes the clash's **description** (a string, `−1` for none, e.g. "Pile cap to be checked"), then,
+    in 2026 files only, a `u32`. The distance is aligned to 8 bytes. In older files the approver, approval time and
+    resolved time are missing: the viewpoint pointer follows the status directly.
+  - (Earlier note, now explained by the description:) the distance comes after `u32 0, i32 −1, u32 0`. Reading only the first two works whenever the distance's 8-byte alignment skips the third, which is why this was missed at first.
   - An item number `0xffffffff` means no object: the clash's object is no longer in the model (most such clashes are Resolved).
 - Some trailing fields of groups and results aren't understood, so the reader finds where each record ends from the start of the next one and checks the record's fixed tail:
   - result: `[assigned to] [status name] [u32 child count]`;
@@ -55,6 +68,7 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
   with no comments are 3 (Low), and the groups the consultant commented on are mostly 2 (Medium).
   No priority of a single clash or of a test has been found; in the files seen, every clash and test has the
   same values there, so none had one set.
+  In older files both tails are just `[assigned to] [u32 child count]`, with no status name or priority.
   The shortest result tail is 12 bytes (an empty assigned-to, −1 and the child count) and must be accepted.
   The status name is `−1` for none, or a status typed in Navisworks (e.g. "Pending Confirmation"), which is shown beside the built-in status.
 - A viewpoint pointer's class is 0 or 1 (both seen).
@@ -63,9 +77,40 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
 ## Selection tree
 
 Nodes are models (`0x20`), groups (`0x35`) and geometry (`0x16`), each with a class name, flags and a list of attributes.
-An attribute is either empty (`0`: its data is the next slot in the property section) or an inline transform after 12 bytes, aligned to 8: `0x27` (3 × 4 matrix and a `u32`) or `0x29` (position and rotation quaternion, on models published from Autodesk Docs).
+
+**Model files** (partitions) can hold model files *(appended files)*: an NWD appended to another keeps its own NWC files
+as partitions inside its partition. Clash Viewer lists only the innermost ones as model files.
+After a partition's children comes a trailer that is not part of the tree: where the model came from (a file path, or
+"lcodpldsvf0" and a link to a model on Autodesk Docs), and sometimes new objects of its own (lights, class `0x1b`).
+The reader skips it by looking for the next new object of a node class whose id is at most 256 past the highest id so
+far, followed by a plausible name.
+
+An attribute is one of:
+- `0`: empty; its data is the next slot in the property section.
+- `1` then an id: a reference to an object read before. If that object is a property category, it belongs to this node.
+- An inline object, each starting with a name (`−1` for none) and two `u32`, then aligned to 8:
+  - `0x27`: a 3 × 4 matrix and a `u32`;
+  - `0x28`: a position *(appended files)*;
+  - `0x29`: a position and a rotation quaternion (models published from Autodesk Docs);
+  - `0x1f`: a material, 14 `f64` (ambient, diffuse, specular and emissive colours, shininess, transparency) *(appended files)*.
+- `0xc8`: a material reference: a name, two `u32`, and a pointer to a material definition `0xb9` (see Geometry) *(appended files)*.
+- A property category (`0x56`, `0x42` or `0x4f`, laid out as in the property section) *(appended files)*.
+  These are the object's own properties and do not take a slot of the property section.
+  In the appended file, 31,424 objects keep their Revit properties (Element, Element ID, Level, Phase…) this way.
 
 ## Properties
+
+A property category is `[id] [class] [display name, or −1] [class-name pointer] [u32] [u32 count]` and its properties.
+The display name *(appended files)* is the name shown, such as "Location Data", when it differs from the internal one.
+Two other kinds of category *(appended files)*:
+- `0x42`: the Revit Element ID: a name, the class-name pointer (`LcRevitId`), a `u32`, then the id as an aligned `u64`.
+  Shown as category "Element ID", property "Value".
+- `0x4f`: hyperlinks: a name, the class-name pointer (may be null), a `u32`, a count, then per link a name, the address,
+  a class-name pointer and a `u32`.
+
+A property value of type 8 is usually an `f64`, but can be a name *(appended files)*: a reference to a Revit element such
+as `Level "Level 1", #12345`. It is a name when the next `u32` is 1 (a reference) or the one after it is `0x34`
+(a new name object).
 
 The tree's header lists how many empty attribute slots each storage chunk holds (about 10,000–20,000 each).
 In the property section **each chunk starts on an 8-byte boundary**, padded with zeros: without this, every padded chunk shifts the properties of all later objects by one slot.
@@ -81,7 +126,10 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
 ## Geometry
 
 - Fragment records: class `0x0d`. Transforms `0x0e` (translation), `0x0f` (translation and rotation), `0x10` (translation, rotation as quaternion x y z w, scale), `0x11` (matrix).
-  Appearance `0x37`: `u32 flags`, the material, then (when `flags & 0x20`, on models published from Autodesk Docs) a material definition `0xb9` (`i32 −1`, JSON text, `u32`), then `u32 0x1b02`.
+  Appearance `0x37`: `u32 flags`, the material, then (when `flags & 0x20`, on models published from Autodesk Docs) a material definition `0xb9`, then (when `flags & 0x08`) `u32 0x1b02`.
+  Flags 1, 9, 0x19, 0x21 and 0x29 have been seen.
+  A material definition is either `[i32 −1] [JSON text] [u32]` or *(appended files)* `[JSON text] [i32 −1] [u32 n]`
+  and n image files, each `[path] [u32] [u32]`.
   Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, then the triangle corner list.
   See `MeshDecoder` in `GeometryStore.cs`. Meshes that fail to decode are drawn as boxes.

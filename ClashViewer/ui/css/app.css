@@ -38,6 +38,8 @@ h1, h2, h3 { margin: 0; }
 .file-info { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
 .file-info b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
 .file-info span { color: #aebbc9; font-size: 12px; }
+.file-warn { border: 0; background: none; padding: 0; font: inherit; color: #ffd27a; cursor: pointer; }
+.file-warn:hover { text-decoration: underline; }
 .spacer { flex: 1; }
 
 .btn { border: 1px solid var(--line-strong); background: #fff; color: var(--text); border-radius: var(--radius); padding: 5px 12px; cursor: pointer; white-space: nowrap; }

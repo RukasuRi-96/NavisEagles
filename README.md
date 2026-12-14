@@ -74,8 +74,8 @@ If the program's folder can't be changed with your Windows account (for example 
 
 - **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it can't save status changes or comments back into the NWD. Send your replies as Excel or BCF.
 - **NWD only.** NWC and NWF files don't contain clash results.
-- **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files, and so far it has been tested on three consultant NWDs saved in Navisworks 2026 (December 2026).
-  NWDs from other Navisworks versions may not open, or some values may be missing. If that happens, keep the file and report it.
+- **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files. So far (December 2026) it has been tested on three consultant NWDs saved in Navisworks 2026, and on one NWD with other models appended whose clash tests were saved in an older version.
+  Each part of a file (clash tests, selection tree, properties, 3D model, viewpoints) is read on its own: if one can't be read, the rest still opens and a **⚠ note** beside the file name says what is missing. If that happens, or a file doesn't open at all, keep the file and report it.
 - Some shapes may show as plain boxes when their geometry can't be read. Lines (such as centrelines) aren't drawn.
 - Viewpoints: objects hidden in a viewpoint, and colour or transparency overrides saved with it, aren't applied yet. Section planes are; a viewpoint's own section *box* isn't read yet.
   Comments on viewpoints are read in the same layout as clash comments, but the test file had none, so they are untested.

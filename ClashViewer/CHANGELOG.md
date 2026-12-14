@@ -4,6 +4,20 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.6.0
+
+### Opens more NWD files
+- Reads clash tests saved by Navisworks versions before 2026, and NWDs with other NWDs or NWC files appended to them (an NWD inside an NWD, plus models added on top).
+- Fixes "Unknown selection tree object class" and "OverflowException" errors when opening such files.
+- Reads properties kept in newer ways: the Revit Element ID record, hyperlinks, display names such as "Location Data", and values that name another element (e.g. the Level).
+- The **Model file** filter and grouping list each NWC inside an appended NWD, not the NWD that holds them.
+
+### Opens what it can
+- If a part of a file can't be read (the clash tests, the selection tree, the properties, the 3D model or the viewpoints), the rest still opens. A message says which part is missing, and a **⚠ note** stays beside the file name: hover or click it to read it again. Before, one unreadable part stopped the whole file from opening. Please send any file that shows such a note.
+
+### Clash descriptions
+- The **Description** of a clash (typed in Navisworks, e.g. "Pile cap to be checked") is shown in the clash details and found by the search box.
+
 ## 0.5.0
 
 ### Clash list

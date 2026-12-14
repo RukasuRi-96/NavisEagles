@@ -12,6 +12,9 @@ namespace NavisEagles.Nwd.Clash;
 /// Some trailing fields of groups and results are not fully understood, so the end of each record
 /// is found from the start of the next one (class, then a printable name) and checked against
 /// the tail of the record: [assigned to][status name, or -1 for none]([group priority]) [child count].
+/// Files saved before Navisworks 2026 have no custom status, priority or approval fields: a test goes
+/// straight from its status to its child count, a result from its status to its viewpoint, and a record
+/// ends [assigned to][child count].
 /// </summary>
 public sealed class ClashReader
 {
@@ -20,6 +23,8 @@ public sealed class ClashReader
     readonly int[] starts;
     readonly Dictionary<uint, Viewpoint> viewpoints = new();
     int nextId = 1;
+    // the test being read was saved before Navisworks 2026 (see above)
+    bool older;
 
     ClashReader(byte[] data)
     {
@@ -68,7 +73,7 @@ public sealed class ClashReader
         {
             for (int i = 0; i < n; i++) Entry(data, []);
         }
-        catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or DecoderFallbackException)
+        catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException or DecoderFallbackException)
         {
             // keep the tests read so far; a test cut short is dropped
             data.Warning = (data.Tests.Count == 0
@@ -124,7 +129,13 @@ public sealed class ClashReader
         uint type = r.U32();
         ulong last = r.U64();
         uint status = r.U32();
-        r.U32(); r.I32();
+        // Navisworks 2026 added two fields here; before that the child count follows, then the first child.
+        // A test that does not show it (its first child's name is not plain text) is taken to be laid out
+        // like the test before it.
+        int next = NextStart(r.Pos);
+        if (next == r.Pos + 4) older = true;
+        else if (next == r.Pos + 12) older = false;
+        if (!older) { r.U32(); r.I32(); }
         uint nch = r.U32();
         var test = new ClashTest
         {
@@ -170,10 +181,11 @@ public sealed class ClashReader
             int end = RecordEnd(p0, isGroup: true);
             uint nchild = U32At(end - 4);
             // the priority (0 not set, 1 high, 2 medium, 3 low) is just before the child count
-            uint priority = U32At(end - 8);
+            uint priority = older ? 0 : U32At(end - 8);
             var g = new ClashGroup
             {
-                Name = name, Guid = guid, Comments = cms, Viewpoint = vp, CustomStatus = StatusEndingAt(end - 8, r.Pos, out _) ?? "",
+                Name = name, Guid = guid, Comments = cms, Viewpoint = vp,
+                CustomStatus = older ? "" : StatusEndingAt(end - 8, r.Pos, out _) ?? "",
                 Priority = priority <= 3 ? (ClashPriority)priority : ClashPriority.NotSet,
             };
             r.Pos = end;
@@ -181,24 +193,32 @@ public sealed class ClashReader
             return g;
         }
         if (cls != 0x33) throw new InvalidDataException($"Unknown clash record class 0x{cls:x} at 0x{p0:x}.");
-        r.I32();
-        // a 32-bit field (0 so far) comes before the distance, which then starts on an 8-byte boundary
-        r.U32();
+        // the clash's description (-1 for none), a 32-bit field (Navisworks 2026), then the distance on an
+        // 8-byte boundary
+        string description = r.Str();
+        if (!older) r.U32();
         double dist = r.F64();
         uint leaf1 = r.U32(), leaf2 = r.U32(), comp1 = r.U32(), comp2 = r.U32();
         var center = r.F64s(3); var p2 = r.F64s(3); var bmin = r.F64s(3); var bmax = r.F64s(3);
         ulong created = r.U64();
         uint status = r.U32();
-        string apprBy = r.Str();
-        ulong apprT = r.U64();
-        r.I32();
-        ulong resT = r.U64();
-        r.I32();
+        string apprBy = "";
+        ulong apprT = 0, resT = 0;
+        if (!older)
+        {
+            apprBy = r.Str();
+            apprT = r.U64();
+            r.I32();
+            resT = r.U64();
+            r.I32();
+        }
         var rvp = ViewpointPtr();
         long after = r.Pos;
         int rend = RecordEnd(p0, isGroup: false);
         string custom = StatusEndingAt(rend - 4, after, out int statusStart) ?? "";
         string assigned = AssignedBefore(statusStart, after);
+        // older files: the field before the child count is the assignee, and there is no custom status
+        if (older) { assigned = custom; custom = ""; }
         var res = new ClashResult
         {
             Id = nextId++, Test = test, Group = group, Name = name, Guid = guid, Comments = cms, Viewpoint = rvp,
@@ -208,7 +228,7 @@ public sealed class ClashReader
             Point = center, Point2 = p2, BoxMin = bmin, BoxMax = bmax,
             Found = Time(created), Status = status <= 4 ? (ClashStatus)status : ClashStatus.Active,
             ApprovedBy = apprBy, Approved = Time(apprT), Resolved = Time(resT), AssignedTo = assigned,
-            CustomStatus = custom,
+            CustomStatus = custom, Description = description,
         };
         // a result with no viewpoint of its own uses its group's
         res.Viewpoint ??= group?.Viewpoint;
@@ -230,10 +250,20 @@ public sealed class ClashReader
             int end = k < starts.Length ? starts[k] : b.Length;
             if (end - 12 < r.Pos) continue;     // the shortest tail: no assignee, no status name, child count
             uint nchild = U32At(end - 4);
-            if (nchild < 1_000_000 && StatusEndingAt(isGroup ? end - 8 : end - 4, r.Pos, out _) != null)
+            if (nchild >= 1_000_000) continue;
+            if (older ? U32At(end - 8) == 0 || StatusEndingAt(end - 4, r.Pos, out _) != null
+                      : StatusEndingAt(isGroup ? end - 8 : end - 4, r.Pos, out _) != null)
                 return end;
         }
         return first;
+    }
+
+    /// <summary>The first record start at or after <paramref name="p"/>, or the end of the data.</summary>
+    int NextStart(long p)
+    {
+        int i = Array.BinarySearch(starts, (int)p);
+        if (i < 0) i = ~i;
+        return i < starts.Length ? starts[i] : b.Length;
     }
 
     /// <summary>

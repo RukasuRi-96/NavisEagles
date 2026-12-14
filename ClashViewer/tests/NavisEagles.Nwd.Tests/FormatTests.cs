@@ -52,10 +52,11 @@ public class FormatTests
             .Str("").F64(0, 0, 0, 0).U32(0).F64(0, 0, 0, 0, 0, 0, 0, 0).U32(0).U32(0).U32(0).U32(0);
     }
 
-    static void Result(W w, string name, uint leaf, uint comp, string assigned, string? custom, uint viewpointClass = 99)
+    static void Result(W w, string name, uint leaf, uint comp, string assigned, string? custom, uint viewpointClass = 99, string? description = null)
     {
-        w.U32(0x33).Str(name).U32(0).Guid().U32(0).I32(-1)
-            .U32(0)                                   // the field before the distance
+        w.U32(0x33).Str(name).U32(0).Guid().U32(0);
+        if (description == null) w.I32(-1); else w.Str(description);
+        w.U32(0)                                      // the field before the distance
             .F64(-0.025)
             .U32(leaf).U32(leaf + 10).U32(comp).U32(comp + 10)
             .F64(5, 6, 7).F64(5, 6, 7).F64(4, 5, 6).F64(6, 7, 8)
@@ -79,6 +80,75 @@ public class FormatTests
         Assert.Equal(new ClashItemRef(100, 200), r.Item1);
         Assert.Equal(new ClashItemRef(110, 210), r.Item2);
         Assert.Equal([5.0, 6, 7], r.Point);
+    }
+
+    [Theory]
+    [InlineData("A")]           // the description ends before or on an 8-byte boundary
+    [InlineData("Abcde")]
+    public void ReadsTheDescriptionBeforeTheDistance(string description)
+    {
+        var data = ClashFile(w => Result(w, "Clash1", 101, 201, "", null, description: description), 1).Done();
+        var r = Assert.Single(ClashReader.Read(data).AllResults);
+        Assert.Equal(description, r.Description);
+        Assert.Equal(-0.025, r.Distance);
+        Assert.Equal(new ClashItemRef(100, 200), r.Item1);
+    }
+
+    // ---- clash tests saved before Navisworks 2026: no custom status, priority or approval fields ----
+
+    static void OlderTest(W w, string name, uint children)
+    {
+        w.U32(0x32).Str(name).U32(0).Guid().U32(0)
+            .U32(0)
+            .Str("ARC").U32(0).Str("STR").U32(0).U32(0).U32(0)
+            .F64(0.01).F64(0).U32(0)
+            .U32(0)
+            .U32(1).U64(1_765_000_000).U32(1)
+            .U32(children);                           // straight from the status to the child count
+    }
+
+    static void OlderResult(W w, string name, uint leaf, uint status, string? description, string assigned)
+    {
+        w.U32(0x33).Str(name).U32(1).Str("Engineer").Str("Assigned to team").U64(1_765_000_000).U32(0).U32(0).U32(0)
+            .Guid().U32(0);
+        if (description == null) w.I32(-1); else w.Str(description);
+        w.F64(-0.36)                                  // no field before the distance
+            .U32(leaf).U32(leaf == uint.MaxValue ? leaf : leaf + 10).U32(leaf).U32(leaf == uint.MaxValue ? leaf : leaf + 10)
+            .F64(5, 6, 7).F64(5, 6, 7).F64(4, 5, 6).F64(6, 7, 8)
+            .U64(1_765_000_000).U32(status)
+            .U32(0)                                   // no viewpoint: no approval fields before it
+            .U32(0).U32(0).U32(2).U32(0)              // the record's tail
+            .Str(assigned)
+            .U32(0);
+    }
+
+    [Fact]
+    public void ReadsClashTestsSavedBeforeNavisworks2026()
+    {
+        var w = new W().U32(3).U32(0x35).Str("TestRoot").U32(0).Guid().U32(0).U32(3);
+        OlderTest(w, "03.01 ARC VS STR", 1);
+        w.U32(0x34).Str("CAT LADDER").U32(0).Guid().U32(0).U32(0)
+            .U32(0).U32(0).U32(0).Str("")             // tail: no assignee
+            .U32(2);
+        OlderResult(w, "Clash89", uint.MaxValue, 4, null, "SAA");     // objects no longer in the model
+        OlderResult(w, "Clash3", 137177, 1, "Pile cap to be checked", "");
+        OlderTest(w, "03.02 ARC VS ECS", 0);
+        OlderTest(w, "03.03 ARC VS ELE", 1);
+        OlderResult(w, "Clash1", 5, 1, "Abcde", "PECE");
+        var cd = ClashReader.Read(w.Done());
+        Assert.Null(cd.Warning);
+        Assert.Equal(["03.01 ARC VS STR", "03.02 ARC VS ECS", "03.03 ARC VS ELE"], cd.Tests.Select(t => t.Name));
+        var g = Assert.IsType<ClashGroup>(cd.Tests[0].Children[0]);
+        Assert.Equal(("CAT LADDER", 2, ClashPriority.NotSet, ""), (g.Name, g.Children.Count, g.Priority, g.CustomStatus));
+        var rs = cd.AllResults.ToList();
+        Assert.Equal(["Clash89", "Clash3", "Clash1"], rs.Select(r => r.Name));
+        Assert.Equal(["SAA", "", "PECE"], rs.Select(r => r.AssignedTo));
+        Assert.All(rs, r => Assert.Equal(("", ""), (r.CustomStatus, r.ApprovedBy)));
+        Assert.Equal(["", "Pile cap to be checked", "Abcde"], rs.Select(r => r.Description));
+        Assert.All(rs, r => Assert.Equal(-0.36, r.Distance));
+        Assert.Equal((-2, 137176, 4), (rs[0].Item1.Node, rs[1].Item1.Node, rs[2].Item1.Node));
+        Assert.Equal([ClashStatus.Resolved, ClashStatus.Active, ClashStatus.Active], rs.Select(r => r.Status));
+        Assert.Equal("Assigned to team", rs[0].Comments[0].Body);
     }
 
     // a clash test whose last record is a clash with nothing after its viewpoint
@@ -209,6 +279,85 @@ public class FormatTests
         Assert.Equal(2, h.FirstSlot(1));
     }
 
+    [Fact]
+    public void ReadsModelsAppendedToAnNwd()
+    {
+        var w = new W().U32(1).U32(6).U32(0).U32(2);
+        // 1: an NWD holding a model file, its transform written as a name (-1), two u32s and a 3 x 4 matrix
+        w.U32(2).U32(0x20).U32(0).Str("Station.nwd")
+            .U32(3).U32(0x34).Str("File").Str("LcOaPartition")
+            .U32(0).U32(0).U32(1)
+            .U32(4).U32(0x27).I32(-1).U32(0).U32(0x30000).F64(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0).U32(0)
+            .U32(1);
+        w.U32(5).U32(0x20).U32(0).Str("ARC.nwc")
+            .U32(1).U32(3)
+            .U32(0).U32(0).U32(1).U32(0)
+            .U32(1);
+        w.U32(6).U32(0x16).Str("Wall")
+            .U32(7).U32(0x34).Str("Geometry").Str("LcOaGeometry")
+            .U32(0).U32(0).U32(1).U32(0);
+        // after each model file, a block the tree does not list: here the model file's source, then the
+        // NWD's, which holds new objects of its own (lights)
+        w.U32(2).Bytes(12).Str("lcodpldsvf0").U32(0x1c3).U32(0).U32(1).F64(0, 1).U32(0).I32(-1).U32(0)
+            .Str("https://example.com/model").F64(-1, -2, -3, 1, 2, 3).U32(1).U32(0);
+        w.U32(2).U32(2).U32(8).U32(0x1b).U32(1).U32(0).U32(0).F64(0, 0, 0, 1, 1, 1, 1, 1, 1, 0.3, 0.7, -0.5)
+            .U32(9).U32(0x1b).U32(1).U32(0).U32(0).F64(0, 0, 0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, -0.3, -0.7, 0.5)
+            .Str("lcodpody").U32(0x1c3).U32(0).U32(1).I32(-1).U32(0).Str("Z:\\Projects\\Station.nwd").F64(0, 1).U32(1).U32(0);
+        // 2: a model file appended next to it: a material (0x1f) among its attributes and a position (0x28)
+        w.U32(10).U32(0x20).U32(0).Str("APG.nwc")
+            .U32(1).U32(3)
+            .U32(0).U32(0).U32(5)
+            .U32(11).U32(0x1f).I32(-1).U32(0).U32(0).F64(1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0)
+            .U32(0).U32(0).U32(0)
+            .U32(12).U32(0x28).I32(-1).U32(0).U32(0x20000).F64(0, 0, 0)
+            .U32(1);
+        // an object whose properties are in the tree itself, with a material and a hyperlink category
+        w.U32(13).U32(0x16).Str("A端口")
+            .U32(14).U32(0x34).Str("Solid").Str("LcRevitSolid")
+            .U32(0).U32(0).U32(6)
+            .U32(15).U32(0x1f).Str("A端口").U32(0).U32(0).F64(0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0, 0, 0, 0.5, 0)
+            .U32(16).U32(0x56).Str("A端口")
+                .U32(17).U32(0x34).Str("Revit Material").Str("LcRevitMaterialProperties")
+                .U32(0).U32(2)
+                .U32(18).U32(0x34).Str("Color").Str("revit_Color").U32(4).Str("130, 130, 130")
+                .U32(19).U32(0x34).Str("Level").Str("lcldrevit_parameter_-1001352")
+                .U32(8).U32(20).U32(0x34).Str("Level \"Level 1\", #12345").Str("LcRevitElement")
+            .U32(21).U32(0xc8).Str("常规(10)").U32(0).U32(0)
+                .U32(22).U32(0xb9).Str("{\"version\":2}").I32(-1).U32(1).Str("C:/thumb.png").U32(0).U32(0)
+            .U32(23).U32(0x4f).I32(-1).U32(0).U32(0).U32(2)
+                .Str("Docs").Str("https://example.com/docs").U32(24).U32(0x34).Str("Hyperlink").Str("LcOaURLCategoryHyperlink").U32(0)
+                .Str("Guide").Str("n/a").U32(1).U32(24).U32(0)
+            .U32(0)
+            .U32(1).U32(11);
+        var h = Hierarchy.Parse(w.Done());
+        Assert.Null(h.Truncated);
+        Assert.Equal(["Station.nwd", "ARC.nwc", "Wall", "APG.nwc", "A端口"], Enumerable.Range(0, h.Count).Select(h.Name));
+        Assert.Equal([1, 3], h.ModelFiles());
+        Assert.Equal((1, 3), (h.PartitionOf(2), h.PartitionOf(4)));
+        Assert.Equal((0, 1, 1, 3, 1, 6), (h.SlotCount(0), h.SlotCount(1), h.SlotCount(2), h.SlotCount(3), h.SlotCount(4), h.TotalSlots));
+        var cats = h.InlineCategories(4);
+        Assert.Equal(["Revit Material", "Hyperlinks"], cats.Select(c => c.Name));
+        Assert.Equal("130, 130, 130", cats[0]["Color"]!.Value);
+        Assert.Equal("Level \"Level 1\", #12345", cats[0]["Level"]!.Value);
+        Assert.Equal(("https://example.com/docs", "n/a"), (cats[1]["Docs"]!.Value, cats[1]["Guide"]!.Value));
+        Assert.Empty(h.InlineCategories(3));
+    }
+
+    [Fact]
+    public void KeepsTheObjectsReadBeforeAnUnknownAttribute()
+    {
+        var w = new W().U32(1).U32(2).U32(0).U32(2);
+        w.U32(2).U32(0x20).U32(0).Str("A.nwc").U32(3).U32(0x34).Str("File").Str("LcOaPartition")
+            .U32(0).U32(0).U32(1).U32(0).U32(1);
+        w.U32(4).U32(0x16).Str("Pipe").U32(5).U32(0x34).Str("Geometry").Str("LcOaGeometry")
+            .U32(0).U32(0).U32(1).U32(0);
+        w.U32(6).U32(0x20).U32(0).Str("B.nwc").U32(1).U32(3)
+            .U32(0).U32(0).U32(1).U32(7).U32(0x99).U32(1).U32(2).U32(3);
+        var h = Hierarchy.Parse(w.Done());
+        Assert.Equal(["A.nwc", "Pipe", "B.nwc"], Enumerable.Range(0, h.Count).Select(h.Name));
+        Assert.StartsWith("Only 3 objects of the selection tree could be read (Unknown attribute class 0x99", h.Truncated);
+    }
+
     // ---- properties ----
 
     static void Category(W w, uint id, uint nameId, string name, string prop, string value)
@@ -231,6 +380,66 @@ public class FormatTests
         Category(w, 100, 101, "Element", "Name", "Pipe");       // chunk 2 reuses the ids
         var ps = PropertyStore.Index(new Section(w.Done()), 3, [2, 1]);
         Assert.Equal(["Wall", "Doors", "Pipe"], Enumerable.Range(0, 3).Select(i => (string)ps.Read(i, 1)[0].Properties[0].Value));
+    }
+
+    [Fact]
+    public void ReadsNewerPropertyRecords()
+    {
+        var w = new W();
+        // a category with a display name of its own
+        w.U32(100).U32(0x56).Str("Location Data")
+            .U32(101).U32(0x34).Str("Location").Str("LcRevitPropertyLocation")
+            .U32(0).U32(1)
+            .U32(102).U32(0x34).Str("Latitude").Str("revit_Latitude").U32(1).F64(5.25);
+        // Revit's Element ID as a 64-bit number
+        w.U32(103).U32(0x42).I32(-1)
+            .U32(104).U32(0x34).Str("Element ID").Str("LcRevitId")
+            .U32(0x01000000).U64(12345);
+        // type 8: a reference to another element (a name), or a number as before
+        w.U32(105).U32(0x56).I32(-1)
+            .U32(106).U32(0x34).Str("Element").Str("LcRevitData_Element")
+            .U32(0).U32(2)
+            .U32(107).U32(0x34).Str("Level").Str("lcldrevit_parameter_-1001352")
+            .U32(8).U32(108).U32(0x34).Str("Level \"L1\", #5").Str("LcRevitElement")
+            .U32(109).U32(0x34).Str("Width").Str("w").U32(8).F64(2.5);
+        w.U32(1).U32(103);                              // the Element ID again
+        w.U32(110).U32(0x99).U32(0).U32(0);             // a record this version does not know
+        var ps = PropertyStore.Index(new Section(w.Done()), 5, [5]);
+        Assert.StartsWith("Only the properties of the first 4 of 5", ps.Truncated);
+        var location = Assert.Single(ps.Read(0, 1));
+        Assert.Equal(("Location", 5.25), (location.Name, location["Latitude"]!.Value));
+        var id = Assert.Single(ps.Read(1, 1));
+        Assert.Equal(("Element ID", "12345"), (id.Name, id["Value"]!.Display(true)));
+        var element = Assert.Single(ps.Read(2, 1));
+        Assert.Equal("Level \"L1\", #5", element["Level"]!.Value);
+        Assert.Equal(2.5, element["Width"]!.Value);
+        Assert.Equal("12345", Assert.Single(ps.Read(3, 1))["Value"]!.Display(false));
+        Assert.Empty(ps.Read(4, 1));
+    }
+
+    // ---- a whole file ----
+
+    [Fact]
+    public void OpensTheClashListWhenTheModelCannotBeRead()
+    {
+        var dir = Directory.CreateTempSubdirectory("nwdtest").FullName;
+        try
+        {
+            var clashes = ClashFile(w => Result(w, "Clash1", 101, 201, "pece", null), 1).Done();
+            var tree = new W().U32(1).U32(1).U32(0).U32(1).U32(2).U32(0x77).U32(0).Done();
+            string path = ContainerTests.WriteFile(dir,
+                new ContainerTests.Part("LcOaDocument\\LcOpClashElement", 1, ContainerTests.Zlib(clashes), 0),
+                new ContainerTests.Part("LcOaDocument\\LcOpNwdLogicalHierarchy", 1, ContainerTests.Zlib(tree), 0),
+                new ContainerTests.Part("LcOaDocument\\LcOpSavedViewsElement", 1, ContainerTests.Zlib([1, 2, 3]), 0));
+            using var d = NwdDocument.Open(path);
+            var r = Assert.Single(d.Clashes.AllResults);
+            Assert.Equal(("Clash1", "pece"), (r.Name, r.AssignedTo));
+            Assert.Equal(0, d.Tree.Count);
+            Assert.Equal("(object not in the model)", d.Item(r.Item1.Node).Name);
+            Assert.Contains(d.Warnings, x => x.StartsWith("The selection tree could not be read (Unknown selection tree object class 0x77"));
+            Assert.Null(d.Geometry);
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     // ---- geometry placement ----

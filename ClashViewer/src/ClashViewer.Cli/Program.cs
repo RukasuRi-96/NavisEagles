@@ -62,7 +62,7 @@ static NwdDocument Load(string file, bool geometry)
 static int Info(string file)
 {
     using var doc = Load(file, true);
-    Console.WriteLine($"Objects {doc.Tree.Count:N0}, models {Enumerable.Range(0, doc.Tree.Count).Count(i => doc.Tree.Depth(i) == 0)}, fragments {doc.Fragments?.Count:N0}, geometry blobs {doc.Geometry?.Count:N0}");
+    Console.WriteLine($"Objects {doc.Tree.Count:N0}, models {doc.Tree.ModelFiles().Count}, fragments {doc.Fragments?.Count:N0}, geometry blobs {doc.Geometry?.Count:N0}");
     Console.WriteLine("Timings: " + string.Join(", ", doc.Timings.Select(kv => $"{kv.Key} {kv.Value:0.00}s")));
     Console.WriteLine();
     Console.WriteLine($"{"Test",-40} {"Total",6} {"New",5} {"Active",6} {"Reviewed",8} {"Approved",8} {"Resolved",8}");

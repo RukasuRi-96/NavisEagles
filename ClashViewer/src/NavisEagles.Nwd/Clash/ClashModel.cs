@@ -79,6 +79,8 @@ public sealed class ClashResult : ClashNode
     public DateTime? Approved { get; init; }
     public DateTime? Resolved { get; init; }
     public string AssignedTo { get; init; } = "";
+    /// <summary>The clash's description, as typed in Navisworks; empty if none.</summary>
+    public string Description { get; init; } = "";
 }
 
 public sealed class ClashGroup : ClashNode

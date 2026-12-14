@@ -335,7 +335,7 @@ public sealed class ViewerApi : IDisposable
             total = t.Results.Count,
             counts = Enum.GetValues<ClashStatus>().ToDictionary(s => s.ToString(), s => t.Results.Count(r => r.Status == s)),
         });
-        var models = Enumerable.Range(0, d.Tree.Count).Where(i => d.Tree.Depth(i) == 0).Select(i => d.Tree.Name(i)).ToList();
+        var models = d.Tree.ModelFiles().Select(i => d.Tree.Name(i)).ToList();
         return ApiResponse.Json(new
         {
             file = d.Path,
@@ -374,6 +374,7 @@ public sealed class ViewerApi : IDisposable
         found = r.Found,
         assignedTo = r.AssignedTo,
         approvedBy = r.ApprovedBy,
+        description = r.Description,
         level = ClashTable.Level(d, r),
         comments = r.Comments.Count,
         item1 = ItemSummary(d.Item(r.Item1.Node)),

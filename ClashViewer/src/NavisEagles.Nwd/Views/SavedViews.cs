@@ -75,7 +75,7 @@ public sealed class SavedViews
             if (n > 100_000) throw new InvalidDataException("too many viewpoints");
             for (int i = 0; i < n; i++) sv.Items.Add(sv.Node([]));
         }
-        catch (Exception e) when (e is InvalidDataException or ArgumentOutOfRangeException or IndexOutOfRangeException or DecoderFallbackException)
+        catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException or DecoderFallbackException)
         {
             sv.Warning = sv.All.Count == 0
                 ? "The saved viewpoints in this file could not be read."
@@ -225,8 +225,10 @@ public sealed class SavedViews
     double[] F64s(int n) { var v = new double[n]; for (int i = 0; i < n; i++) v[i] = F64(); return v; }
     string Str()
     {
-        int n = checked((int)U32());
-        if (n > 1 << 20) throw new InvalidDataException("bad text length");
+        uint len = U32();
+        if (len == uint.MaxValue) return ""; // a text left out
+        if (len > 1 << 20) throw new InvalidDataException("bad text length");
+        int n = (int)len;
         var s = Encoding.UTF8.GetString(b.AsSpan(Need(n), n));
         p += (n + 3) & ~3;
         return s;

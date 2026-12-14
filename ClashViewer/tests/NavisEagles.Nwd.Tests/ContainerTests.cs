@@ -12,7 +12,7 @@ public class ContainerTests : IDisposable
 
     public void Dispose() => Directory.Delete(dir, true);
 
-    static byte[] Zlib(byte[] data)
+    internal static byte[] Zlib(byte[] data)
     {
         using var ms = new MemoryStream();
         using (var z = new ZLibStream(ms, CompressionLevel.Optimal)) z.Write(data);
@@ -33,7 +33,7 @@ public class ContainerTests : IDisposable
         return b;
     }
 
-    sealed record Part(string Name, uint Kind, byte[] Bytes, ulong Extra);
+    internal sealed record Part(string Name, uint Kind, byte[] Bytes, ulong Extra);
 
     /// <summary>A chunked section: 4-byte chunk size, zlib chunks, then the compressed index.</summary>
     static Part Chunked(string name, byte[] data, int chunkSize, bool withBlobSizes)
@@ -47,7 +47,10 @@ public class ContainerTests : IDisposable
         return new Part(name, 1, bytes, (ulong)index.Length << 32 | 4);
     }
 
-    string Write(params Part[] parts)
+    string Write(params Part[] parts) => WriteFile(dir, parts);
+
+    /// <summary>Writes an LcUStream file holding the given sections into <paramref name="dir"/>.</summary>
+    internal static string WriteFile(string dir, params Part[] parts)
     {
         const string header = "#LcUStream-V1.1 test\n";
         using var f = new MemoryStream();
