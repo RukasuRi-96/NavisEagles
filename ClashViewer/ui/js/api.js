@@ -77,13 +77,18 @@ export function onHostMessage(cb) {
 }
 
 /** Build a report and save it. The desktop app asks where to save it. */
-export async function exportReport(format, request) {
-  const r = await check(await fetch(`/api/export/${format}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request || {}),
+export function exportReport(format, request) {
+  return download(`/api/export/${format}`, request || {}, `clashes.${format}`);
+}
+
+/** POST a request whose answer is a file, and save that file (the desktop app asks where). */
+export async function download(path, body, fallbackName) {
+  const r = await check(await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }));
   const cd = r.headers.get('Content-Disposition') || '';
   const m = /filename="([^"]+)"/.exec(cd);
-  const name = m ? m[1] : `clashes.${format}`;
+  const name = m ? m[1] : fallbackName;
   const blob = await r.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -94,4 +99,11 @@ export async function exportReport(format, request) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   return name;
+}
+
+/** POST text (such as an XML file) and read the JSON answer. */
+export async function postText(path, text) {
+  return (await check(await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text,
+  }))).json();
 }

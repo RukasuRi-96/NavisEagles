@@ -2,6 +2,7 @@ import * as api from './api.js';
 import { Viewer3D, parseScene, clashCameras } from './viewer3d.js';
 import { ViewLoader, sceneStatus } from './loader.js';
 import { ViewsScreen } from './views.js';
+import { ReviewScreen } from './review.js';
 import { UpdateDialog } from './update.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
@@ -108,6 +109,7 @@ function nowOf(r) {
 let viewer = null;
 let navLoader = null;
 let views = null;
+let review = null;   // the Review screen: comments, section cuts and markups
 let afterViewer = null;   // Compare: the newer file, next to the clash report
 let afterLoader = null;
 
@@ -161,8 +163,8 @@ function idNum(id) {
 // ---------- screens ----------
 
 function show(screen) {
-  for (const id of ['empty', 'loading', 'error', 'workspace', 'viewsWorkspace']) $(id).hidden = true;
-  if (screen === 'workspace') $(state.screen === 'views' ? 'viewsWorkspace' : 'workspace').hidden = false;
+  for (const id of ['empty', 'loading', 'error', 'workspace', 'viewsWorkspace', 'reviewWorkspace']) $(id).hidden = true;
+  if (screen === 'workspace') $({ views: 'viewsWorkspace', review: 'reviewWorkspace' }[state.screen] || 'workspace').hidden = false;
   else $(screen).hidden = false;
   const open = screen === 'workspace';
   $('btnExport').disabled = !open;
@@ -174,15 +176,23 @@ function setScreen(name) {
   state.screen = name;
   for (const b of document.querySelectorAll('#modes button')) b.setAttribute('aria-selected', String(b.dataset.mode === name));
   if (!state.doc) return;
-  $('workspace').hidden = name === 'views';
+  $('workspace').hidden = name === 'views' || name === 'review';
   $('viewsWorkspace').hidden = name !== 'views';
+  $('reviewWorkspace').hidden = name !== 'review';
   setCompareLayout(name === 'compare');
   if (name === 'views') {
     navLoader?.stop();
     afterLoader?.stop();
+    review?.hide();
     views.show().catch((e) => toast(e.message, 5000));
+  } else if (name === 'review') {
+    navLoader?.stop();
+    afterLoader?.stop();
+    views.hide();
+    review.show().catch((e) => toast(e.message, 5000));
   } else {
     views.hide();
+    review?.hide();
     viewer?.resize();
     // the Now column and filter are only in Compare
     if ((was === 'compare') !== (name === 'compare') && state.results.length) { renderFilters(); renderTable(); }
@@ -290,6 +300,7 @@ async function loadDoc() {
   afterViewer?.clear();
   afterViewer?.render();
   await views.reset(doc.views);
+  review.reset(doc);
   setScreen(state.screen);
   renderTests();
   if (doc.warnings.length) toast(doc.warnings.join(' '), 10000);
@@ -815,12 +826,76 @@ function initViewer() {
   navLoader.onError = (e) => { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; };
   applyViewOptions();
   views = new ViewsScreen({ toast });
+  review = new ReviewScreen({ toast, toggleFull, onCount: (n) => { $('reviewCount').textContent = n ? String(n) : ''; } });
   updateModeButtons();
   viewer.on('render', renderLabels);
   bindMarkerPicking(viewer, $('canvas3d'), $('markerTip'));
   bindBoxEvents(viewer);
   window.__viewer = viewer;   // for the built-in self-test and browser checks
   window.__views = views;
+  window.__review = review;
+}
+
+// ---------- full screen and comments ----------
+
+/** Full screen: the 3D view alone, the window covering the screen (F11 or the ⛶ buttons; Esc leaves). */
+function toggleFull(on = !document.body.classList.contains('full-view')) {
+  document.body.classList.toggle('full-view', on);
+  if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+  if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+}
+
+/** The camera of a view, as a review viewpoint keeps it. */
+function reviewCamera(v) {
+  const c = v.cameraRequest();
+  return {
+    position: c.position, direction: c.direction, up: c.up, orthographic: c.orthographic,
+    fov: c.fov, height: c.height, aspect: c.aspect, focal: v.lookAt().distance,
+  };
+}
+
+/** Comment on the clash (or clashes) shown: open the same view in Review, cut to its section box. */
+async function commentOnClash() {
+  if (!viewer || !state.doc) return;
+  const d = state.current;
+  let section = viewer.box ? { mode: 'box', boxMin: viewer.box.min.slice(), boxMax: viewer.box.max.slice() } : null;
+  let name, source;
+  if (isMulti()) {
+    name = `${state.picked.length} clashes`;
+    source = `${state.picked.length} clashes shown together`;
+  } else if (d) {
+    const s = d.summary;
+    name = `${s.name} · ${s.test}`;
+    source = `${s.name} of ${s.test}${s.group ? `, group ${s.group}` : ''}`;
+    // the clash view shows only what is around the items: cut the whole model to a box around them
+    if (!section && state.viewMode !== 'navis') {
+      const b = sectionBox(d, 2);
+      section = { mode: 'box', boxMin: b.min, boxMax: b.max };
+    }
+  } else {
+    toast('Choose a clash first.');
+    return;
+  }
+  await review.addView({ name, source, camera: reviewCamera(viewer), section });
+  setScreen('review');
+  toast('Draw markups with the tools above the view, and write comments on the right.', 5000);
+}
+
+/** Comment on a viewpoint of the NWD: copy it, with its section and markups, into Review. */
+async function commentOnViewpoint() {
+  const v = views.current;
+  if (!v) { toast('Choose a viewpoint first.'); return; }
+  const moved = views.moved;
+  await review.addView({
+    name: v.name,
+    folder: (v.folders || []).join(' / '),
+    source: `the viewpoint "${v.name}" of the NWD`,
+    camera: moved ? reviewCamera(views.viewer) : { ...v.camera },
+    section: v.planes.length ? { mode: 'planes', planes: v.planes.map((p) => ({ point: p.slice(0, 3), normal: p.slice(3, 6), enabled: true, alignment: 'custom' })) } : null,
+    // the markups only fit the saved camera
+    redlines: moved ? [] : v.redlines.map((r) => ({ kind: r.kind, points: r.points.slice(), text: r.text, color: r.color, thickness: r.thickness })),
+  });
+  setScreen('review');
 }
 
 /** A box around one clash: its two items and its point, this far (metres) around them. */
@@ -1968,11 +2043,20 @@ function bind() {
   document.addEventListener('click', closeMenus);
 
   document.addEventListener('keydown', (e) => {
-    const typing = e.target.closest('input[type=search], input[type=text], select, textarea');
+    const typing = e.target.closest('input:not([type=checkbox]), select, textarea');
+    if (e.key === 'F11') { e.preventDefault(); if (state.doc) toggleFull(); return; }
     if (e.key === 'Escape' && document.querySelector('.menu-list:not([hidden])')) { closeMenus(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('btnOpen').click(); return; }
     if (e.key === 'F1') { e.preventDefault(); $('helpDialog').showModal(); return; }
     if (typing || !state.doc || document.querySelector('dialog[open]')) return;
+    if (state.screen === 'review') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); review.undo(); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (review.key(e)) return;
+      if (e.key === 'Escape' && document.body.classList.contains('full-view')) toggleFull(false);
+      return;
+    }
+    if (e.key === 'Escape' && document.body.classList.contains('full-view') && !(onClashScreen() && isMulti())) { toggleFull(false); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && onClashScreen()) { e.preventDefault(); pickAllShown(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (onClashScreen() && isMulti() && (e.key === 'Enter' || e.key === 'Escape') && !document.querySelector('.menu-list:not([hidden])')) {
@@ -2048,6 +2132,14 @@ function bind() {
     };
     split.onpointerup = () => { split.onpointermove = null; };
   };
+
+  $('btnToReview').onclick = () => commentOnClash().catch((e) => toast(e.message, 5000));
+  $('btnViewToReview').onclick = () => commentOnViewpoint().catch((e) => toast(e.message, 5000));
+  for (const b of document.querySelectorAll('[data-full]')) b.onclick = () => toggleFull();
+  // leaving full screen with the browser's own Esc
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && document.body.classList.contains('full-view')) document.body.classList.remove('full-view');
+  });
 
   api.onHostMessage((msg) => {
     if (msg?.type === 'opening') pollStatus();

@@ -59,6 +59,43 @@ public sealed partial class NwdDocument : IDisposable
     public double UnitsPerMetre { get; private set; } = 1;
     public Dictionary<string, double> Timings { get; } = new();
 
+    (double[] Min, double[] Max)? bounds;
+    bool boundsDone;
+
+    /// <summary>
+    /// The extent of the model, in the file's units, leaving out the few objects lying far from the rest
+    /// (a stray object kilometres away would make a section plane or box useless); null without geometry.
+    /// </summary>
+    public (double[] Min, double[] Max)? ModelBounds
+    {
+        get
+        {
+            if (boundsDone) return bounds;
+            var fr = Fragments;
+            if (fr != null && fr.Count > 0)
+            {
+                var box = fr.Box;
+                // a sample of at most 60,000 objects is plenty to find where nearly all of them lie
+                int step = Math.Max(1, fr.Count / 60_000);
+                int n = (fr.Count + step - 1) / step;
+                double[] lo = new double[3], hi = new double[3];
+                var col = new double[n];
+                for (int k = 0; k < 3; k++)
+                {
+                    for (int i = 0; i < n; i++) col[i] = box[6 * i * step + k];
+                    Array.Sort(col);
+                    lo[k] = col[(int)(0.002 * (n - 1))];
+                    for (int i = 0; i < n; i++) col[i] = box[6 * i * step + 3 + k];
+                    Array.Sort(col);
+                    hi[k] = col[(int)Math.Ceiling(0.998 * (n - 1))];
+                }
+                if (lo.Concat(hi).All(double.IsFinite) && hi[0] >= lo[0] && hi[1] >= lo[1] && hi[2] >= lo[2]) bounds = (lo, hi);
+            }
+            boundsDone = true;
+            return bounds;
+        }
+    }
+
     readonly Dictionary<int, ItemInfo> itemCache = new();
     readonly object itemGate = new();
 

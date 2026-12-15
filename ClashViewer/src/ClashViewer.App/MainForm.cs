@@ -99,6 +99,7 @@ public sealed class MainForm : Form
             if (!e.Uri.StartsWith(Origin + "/", StringComparison.OrdinalIgnoreCase)) e.Cancel = true;
         };
         core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle;
+        core.ContainsFullScreenElementChanged += (_, _) => SetFullScreen(core.ContainsFullScreenElement);
 
         if (startupFile != null) Open(startupFile);
         if (selfTestDir != null) core.NavigationCompleted += async (_, e) => await SelfTestAsync(e.IsSuccess, e.WebErrorStatus.ToString());
@@ -108,6 +109,31 @@ public sealed class MainForm : Form
             core.NavigationCompleted += (_, _) => Post(new { type = "updated", version = v?.ToString(3) });
         }
         web.Source = new Uri(Origin + "/index.html");
+    }
+
+    FormWindowState windowBeforeFull = FormWindowState.Normal;
+    bool fullScreen;
+
+    /// <summary>The page asked for full screen (the 3D view alone): the window covers the whole screen, without its frame.</summary>
+    void SetFullScreen(bool on)
+    {
+        if (on == fullScreen) return;
+        fullScreen = on;
+        SuspendLayout();
+        if (on)
+        {
+            windowBeforeFull = WindowState;
+            // a maximised window keeps its frame: go back to normal first so the frameless one covers the taskbar too
+            WindowState = FormWindowState.Normal;
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Maximized;
+        }
+        else
+        {
+            FormBorderStyle = FormBorderStyle.Sizable;
+            WindowState = windowBeforeFull;
+        }
+        ResumeLayout();
     }
 
     /// <summary>Used by the build to check the packaged app on Windows.</summary>
@@ -323,7 +349,7 @@ public sealed class MainForm : Form
                 string ext = Path.GetExtension(suggested);
                 using var dlg = new SaveFileDialog
                 {
-                    Title = "Save the report",
+                    Title = ext == ".xml" ? "Save the review for Navisworks" : "Save the report",
                     FileName = suggested,
                     Filter = ext switch
                     {
@@ -331,6 +357,7 @@ public sealed class MainForm : Form
                         ".csv" => "CSV file (*.csv)|*.csv",
                         ".bcfzip" => "BCF file (*.bcfzip)|*.bcfzip",
                         ".html" => "HTML report (*.html)|*.html",
+                        ".xml" => "Navisworks viewpoints XML (*.xml)|*.xml",
                         _ => "All files (*.*)|*.*",
                     },
                     InitialDirectory = lastFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),

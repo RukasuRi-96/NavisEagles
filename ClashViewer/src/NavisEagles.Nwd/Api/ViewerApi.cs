@@ -131,6 +131,7 @@ public sealed partial class ViewerApi : IDisposable
             if (seg[1] == "recent") return ApiResponse.Json(Recent());
             if (seg[1] == "update") return Update(method, seg.Length > 2 ? seg[2] : "");
             if (seg[1] == "compare") return Compare(method, seg, body);
+            if (seg[1] == "review") return Review(method, seg, body);
             if (seg[1] == "open" && method == "POST")
             {
                 var req = JsonSerializer.Deserialize<OpenRequest>(body ?? [], JsonOptions);
@@ -360,6 +361,7 @@ public sealed partial class ViewerApi : IDisposable
             objects = d.Tree.Count,
             unitsPerMetre = d.UnitsPerMetre,
             hasGeometry = d.Geometry != null,
+            bounds = d.ModelBounds is { } b ? new { min = b.Min, max = b.Max } : null,
             views = d.Views.All.Count,
             warnings = d.Warnings,
             clashWarning = d.Clashes.Warning,

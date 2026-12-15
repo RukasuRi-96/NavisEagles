@@ -16,6 +16,7 @@ It is meant for engineers who receive clash-checked NWDs from consultants and ne
 | **3D view** | *Clash view*: the two items in red and green with the model around them in grey. *Navisworks view*: the camera saved with the clash and the model in its own colours. A section box in either view, which you can cut from any side. Orbit, pan, zoom and a see-through mode in both. **Several clashes together**: a whole clash group (or any heading of the list, or the clashes you pick) in one view, with a dot at each clash point. |
 | **Compare** | Add a newer NWD of the same models, and each clash of the report is checked against it: *Resolved*, *Still clashing*, *Under tolerance*, *Deleted* or *Not checked*. The older and newer models are shown side by side, moving together. |
 | **Viewpoints** | The viewpoints and folders saved in the NWD, each with its section planes, markups (clouds, arrows, lines, text) and comments, drawn as Navisworks draws them. You can look around and go back to the saved view. |
+| **Review** | Your own comments on the NWD: save viewpoints, cut the model with section planes (moved and turned with arrows and rings in the view, as in Navisworks) or a section box, draw markups, and write comments with a status. *Export XML for Navisworks* writes them as a Navisworks viewpoints file, which someone with Navisworks Manage imports into the NWD. |
 | **Item details** | The model file each item comes from, its path in the selection tree and all its properties. For Revit items, it shows the **Element ID**, category, family, type, level, workset and **IFC GUID**. |
 | **Reports** | Excel (a summary sheet and a clash sheet), HTML with pictures, BCF 2.1 for Revit and other BIM tools, and CSV. By default a report holds the clashes the list shows, in its order. |
 
@@ -83,6 +84,20 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 - Opening one shows its camera, section planes and markups as Navisworks shows them; text markups and comments are also listed on the right.
 - Drag to look around: the markups hide, as in Navisworks, and **V** (or *Saved view*) goes back. **↑ / ↓** move between viewpoints and **M** turns markups on or off.
 
+### Commenting on a model (Review)
+
+The **Review** tab is for your own comments, made the way Navisworks Freedom users would want to make them.
+
+1. Move to what you want to comment on. **Section › Planes** cuts the model: drag the blue arrow in the view to move a plane, or click *Rotate* and drag a ring to turn it. Each of the six planes can be aligned to the top, bottom, sides, the view or a surface you click. **Section › Box** cuts to a box whose faces you move one by one.
+2. **Save view** (or **N**) keeps the camera and the cut as a review viewpoint. Draw on it with *Cloud*, *Arrow*, *Line*, *Ellipse*, *Draw* or *Text*, and write comments with a status on the right. Drawing on a view that isn't saved yet saves it first, as in Navisworks.
+3. **Export XML for Navisworks** saves every review viewpoint (or *Selected only*) as a Navisworks viewpoints XML file. Send it to someone with Navisworks Manage or Simulate: they open the NWD, right-click in *Saved Viewpoints*, choose *Import Viewpoints*, pick the file and save the NWD. The viewpoints arrive in a folder called *Clash Viewer review*, with their comments, markups and section cuts.
+   If Navisworks refuses the file, keep the message it shows and report it.
+4. **Import XML** reads a viewpoints file back, from this program or exported from Navisworks, so a review can be passed around the team.
+
+- **💬 Comment** in the clash and Viewpoints tabs copies the clash (with a section box around it) or the viewpoint into Review.
+- **⛶** or **F11** shows only the 3D view, full screen. In Review, *Panels* hides the side panels, and the panels' edges can be dragged.
+- Reviews are kept on your PC, one for each NWD (by its full path), and stay when the NWD is replaced by a newer one at the same place.
+
 ### Updating
 
 Clash Viewer checks this repository's Releases page when it starts. When there is a newer version, the **Update** button at the top right gets a dot.
@@ -98,7 +113,8 @@ If the program's folder can't be changed with your Windows account (for example 
 
 ## Limits
 
-- **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it can't save status changes or comments back into the NWD. Send your replies as Excel or BCF.
+- **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it never writes to the NWD: clash status changes go back as Excel or BCF, and review comments as the Navisworks viewpoints XML, which someone with Navisworks Manage imports.
+- **Review XML:** the file follows Navisworks' published viewpoints schema, but importing it into Navisworks hasn't been tried yet. The position of markups drawn on perspective views is the part most likely to need adjusting. Freehand markups become a series of lines, since the XML has no freehand shape.
 - **NWD only.** NWC and NWF files don't contain clash results.
 - **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files. So far (December 2026) it has been tested on three consultant NWDs saved in Navisworks 2026, and on one NWD with other models appended whose clash tests were saved in an older version.
   Each part of a file (clash tests, selection tree, properties, 3D model, viewpoints) is read on its own: if one can't be read, the rest still opens and a **⚠ note** beside the file name says what is missing. If that happens, or a file doesn't open at all, keep the file and report it.

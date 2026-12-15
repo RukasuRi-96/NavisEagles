@@ -4,6 +4,19 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.8.0
+
+### Review: comment on the model for Navisworks
+- A new **Review** tab for your own comments on the NWD. Save viewpoints, draw markups on them (cloud, arrow, line, ellipse, freehand and text, in a choice of colours and widths) and write comments with a status: New, Active, Approved or Resolved.
+- **Section planes** as in Navisworks: up to six at once, each aligned to the top, bottom, sides, the view or a surface you click. Drag the arrow in the view to move a plane, or switch to *Rotate* and drag a ring to turn it. **Section box** with a slider and a handle for each face.
+- **Export XML for Navisworks** saves the review viewpoints with their comments, markups and section cuts as a Navisworks viewpoints file. Someone with Navisworks Manage imports it (*Saved Viewpoints*, right-click, *Import Viewpoints*) and saves the NWD. **Import XML** reads such a file back, including one exported from Navisworks.
+- **💬 Comment** in the clash and Viewpoints tabs starts a review viewpoint from the clash or viewpoint shown.
+- Reviews are kept on this computer for each NWD and stay when the NWD is updated.
+
+### Bigger view
+- **⛶** or **F11** shows the 3D view alone, full screen, in the clash, Viewpoints and Review tabs. **Esc** goes back.
+- In Review, *Panels* hides the side panels, and the panels can be made wider or narrower by dragging their edges.
+
 ## 0.7.1
 
 ### Opens NWDs with newer models appended

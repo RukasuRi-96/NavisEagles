@@ -117,7 +117,7 @@ export class Viewer3D {
     this.items = [];
     this.context = [];
     this.halfHeight = 5;    // orthographic view: half the height at zoom 1
-    this.listeners = { idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], boxchange: [], boxdone: [] };
+    this.listeners = { idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], boxchange: [], boxdone: [], planechange: [], planedone: [] };
     this.noFly = false;      // a view that follows another (Compare) does not fly by itself
     this.boxEditing = false; // the section box shows a handle on each face, to drag
     this.markerList = [];
@@ -141,6 +141,7 @@ export class Viewer3D {
       this.controls.addEventListener('change', () => { this.render(); if (!this.applying) this.emit('moved'); });
       this.controls.addEventListener('end', () => this.idleSoon());
       this.bindBoxHandles(canvas);
+      this.bindGizmo(canvas);
       this.bindTurning(canvas);
       this.bindZoom(canvas);
       this.bindFlying();
@@ -198,6 +199,7 @@ export class Viewer3D {
     this.boxHandles = null;
     this.markerList = [];
     this.markerDots = this.markerFocus = this.pivotMark = null;
+    this.gizmoGroup = null;
     this.pivot = null;
     this.clashPoint = null;
     this.hasOrigin = false;
@@ -417,6 +419,242 @@ export class Viewer3D {
     };
     canvas.addEventListener('pointerup', end, { capture: true });
     canvas.addEventListener('pointercancel', end, { capture: true });
+  }
+
+  // ---------- moving and turning a section plane (as Navisworks' gizmo does) ----------
+
+  /**
+   * Show a section plane to move or turn: a see-through square on the plane where the view looks, an
+   * arrow along its normal to drag it along, and (mode 'rotate') two rings to turn it. g: { point, normal
+   * (model coordinates), size (model units), mode: 'move' | 'rotate' }, or null to hide it. Dragging tells
+   * of each step with 'planechange' and of the end with 'planedone', giving { point, normal } (model coordinates).
+   */
+  setPlaneGizmo(g) {
+    if (this.gizmoGroup) {
+      this.overlay.remove(this.gizmoGroup);
+      this.gizmoGroup.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+      this.gizmoGroup = null;
+    }
+    this.gizmo = g ? { point: g.point.slice(), normal: g.normal.slice(), size: g.size, mode: g.mode || 'move' } : null;
+    if (g) {
+      const grp = new THREE.Group();
+      const quad = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+        color: 0x1e88e5, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false,
+      }));
+      quad.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18), 3));
+      const edge = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x1565c0, transparent: true, opacity: 0.85 }));
+      edge.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+      quad.frustumCulled = edge.frustumCulled = false;
+      quad.renderOrder = 18;
+      edge.renderOrder = 19;
+      // the handles, built at size 1 with +Z along the normal; placeGizmo() keeps them the same size on screen
+      const handles = new THREE.Group();
+      const top = { depthTest: false, depthWrite: false, transparent: true };
+      if (this.gizmo.mode === 'move') {
+        const blue = 0x1e88e5;
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.78, 10), new THREE.MeshBasicMaterial({ color: blue, ...top }));
+        shaft.rotation.x = Math.PI / 2;
+        shaft.position.z = 0.39;
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 18), new THREE.MeshBasicMaterial({ color: blue, ...top }));
+        tip.rotation.x = Math.PI / 2;
+        tip.position.z = 0.88;
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.07, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffffff, ...top }));
+        handles.add(shaft, tip, knob);
+      } else {
+        for (const [axis, color] of [[0, 0xe53935], [1, 0x43a047]]) {
+          const ring = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.022, 8, 64), new THREE.MeshBasicMaterial({ color, ...top }));
+          // a torus lies in its XY plane (around Z): turn it to go around the handles' X or Y axis
+          if (axis === 0) ring.rotation.y = Math.PI / 2; else ring.rotation.x = Math.PI / 2;
+          handles.add(ring);
+        }
+        handles.add(new THREE.Mesh(new THREE.SphereGeometry(0.06, 14, 10), new THREE.MeshBasicMaterial({ color: 0x1e88e5, ...top })));
+      }
+      handles.traverse((o) => { o.renderOrder = 25; o.frustumCulled = false; });
+      grp.add(quad, edge, handles);
+      this.overlay.add(grp);
+      this.gizmoGroup = grp;
+      this.gizmoParts = { quad, edge, handles };
+    }
+    this.render();
+  }
+
+  /** Model units per CSS pixel at a point of the view (view coordinates). */
+  pixelSize(p) {
+    if (this.camera === this.ortho) return 2 * this.halfHeight / this.ortho.zoom / this.height;
+    const dir = this.camera.getWorldDirection(new THREE.Vector3());
+    const depth = Math.max(1e-3 * this.unit, p.clone().sub(this.camera.position).dot(dir));
+    return 2 * depth * Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2) / this.persp.zoom / this.height;
+  }
+
+  /** The gizmo's centre (view coordinates): where the view looks, brought onto the plane. */
+  gizmoCentre() {
+    const g = this.gizmo;
+    const n = v3(g.normal).normalize();
+    const p = this.local(g.point);
+    const t = this.controls ? this.controls.target.clone() : p.clone();
+    return t.addScaledVector(n, -t.clone().sub(p).dot(n));
+  }
+
+  placeGizmo() {
+    const g = this.gizmo;
+    const { quad, edge, handles } = this.gizmoParts;
+    const n = v3(g.normal).normalize();
+    const c = this.gizmoCentre();
+    const a = new THREE.Vector3().crossVectors(n, Math.abs(n.z) < 0.9 ? Z : new THREE.Vector3(1, 0, 0)).normalize();
+    const b = new THREE.Vector3().crossVectors(n, a);
+    const h = g.size / 2;
+    const corner = (s, t) => c.clone().addScaledVector(a, s * h).addScaledVector(b, t * h);
+    const k = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+    const qp = quad.geometry.attributes.position;
+    [k[0], k[1], k[2], k[0], k[2], k[3]].forEach((v, i) => qp.setXYZ(i, v.x, v.y, v.z));
+    qp.needsUpdate = true;
+    const ep = edge.geometry.attributes.position;
+    k.forEach((v, i) => ep.setXYZ(i, v.x, v.y, v.z));
+    ep.needsUpdate = true;
+    handles.position.copy(c);
+    // +Z along the normal, +X along a
+    handles.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(a, b, n));
+    handles.scale.setScalar(95 * this.pixelSize(c));
+    handles.updateMatrixWorld(true);
+  }
+
+  /** The part of the gizmo under a spot on the canvas (CSS pixels): { kind: 'arrow' } or { kind: 'ring', axis }; null for none. */
+  pickGizmo(x, y) {
+    if (!this.gizmoGroup) return null;
+    const { handles } = this.gizmoParts;
+    const at = (v) => this.toScreen(this.world(v));
+    const local = (lx, ly, lz) => new THREE.Vector3(lx, ly, lz).applyMatrix4(handles.matrixWorld);
+    const segDist = (p, q) => {
+      if (!p || !q) return Infinity;
+      const dx = q.x - p.x, dy = q.y - p.y;
+      const l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, ((x - p.x) * dx + (y - p.y) * dy) / l2)) : 0;
+      return Math.hypot(p.x + t * dx - x, p.y + t * dy - y);
+    };
+    if (this.gizmo.mode === 'move') {
+      const d = Math.min(segDist(at(local(0, 0, 0)), at(local(0, 0, 1))), segDist(at(local(0, 0, 0.75)), at(local(0, 0, 1))) - 4);
+      return d < 10 ? { kind: 'arrow' } : null;
+    }
+    let best = null, bestD = 9;
+    for (const axis of [0, 1]) {
+      let prev = null;
+      for (let i = 0; i <= 64; i++) {
+        const t = i / 64 * 2 * Math.PI;
+        const v = axis === 0 ? local(0, 0.85 * Math.cos(t), 0.85 * Math.sin(t)) : local(0.85 * Math.cos(t), 0, 0.85 * Math.sin(t));
+        const s = at(v);
+        if (prev && s) {
+          const d = segDist(prev.s, s);
+          if (d < bestD) { bestD = d; best = { kind: 'ring', axis, grab: v }; }
+        }
+        prev = s ? { s } : null;
+      }
+    }
+    return best;
+  }
+
+  /** Dragging the arrow moves the plane along its normal; dragging a ring turns it about that ring's axis. */
+  bindGizmo(canvas) {
+    let drag = null;
+    const spot = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !this.gizmoGroup) return;
+      const p = spot(e);
+      const hit = this.pickGizmo(p.x, p.y);
+      if (!hit) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const g = this.gizmo;
+      const c = this.gizmoCentre();
+      const n = v3(g.normal).normalize();
+      const { handles } = this.gizmoParts;
+      const scale = handles.scale.x;
+      if (hit.kind === 'arrow') {
+        // how far one unit along the normal moves on screen
+        const a = this.toScreen(this.world(c)), b = this.toScreen(this.world(c.clone().addScaledVector(n, scale)));
+        if (!a || !b) return;
+        const dir = { x: (b.x - a.x) / scale, y: (b.y - a.y) / scale };
+        const len2 = dir.x * dir.x + dir.y * dir.y;
+        if (len2 < 1e-9) return;
+        drag = { kind: 'arrow', start: p, c, n, dir, len2, id: e.pointerId };
+      } else {
+        // the ring's axis (view coordinates), and how far on screen turning by a small angle moves the grab point
+        const axis = new THREE.Vector3(hit.axis === 0 ? 1 : 0, hit.axis === 1 ? 1 : 0, 0).applyQuaternion(handles.quaternion).normalize();
+        const r = hit.grab.clone().sub(c);
+        const tangent = new THREE.Vector3().crossVectors(axis, r);
+        const eps = 0.02;
+        const a = this.toScreen(this.world(hit.grab)), b = this.toScreen(this.world(hit.grab.clone().addScaledVector(tangent, eps)));
+        if (!a || !b) return;
+        const v = { x: (b.x - a.x) / eps, y: (b.y - a.y) / eps };
+        const len2 = v.x * v.x + v.y * v.y;
+        if (len2 < 1e-6) return;
+        drag = { kind: 'ring', start: p, c, n, axis, v, len2, id: e.pointerId };
+      }
+      canvas.setPointerCapture(e.pointerId);
+    }, { capture: true });
+    canvas.addEventListener('pointermove', (e) => {
+      const p = spot(e);
+      if (!drag) {
+        if (this.gizmoGroup && !e.buttons) canvas.classList.toggle('on-gizmo', !!this.pickGizmo(p.x, p.y));
+        return;
+      }
+      e.stopImmediatePropagation();
+      const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      let point, normal;
+      if (drag.kind === 'arrow') {
+        const t = (dx * drag.dir.x + dy * drag.dir.y) / drag.len2;
+        point = drag.c.clone().addScaledVector(drag.n, t);
+        normal = drag.n;
+      } else {
+        const angle = (dx * drag.v.x + dy * drag.v.y) / drag.len2;
+        point = drag.c;
+        normal = drag.n.clone().applyAxisAngle(drag.axis, angle).normalize();
+      }
+      drag.now = { point: this.world(point), normal: [normal.x, normal.y, normal.z] };
+      this.gizmo.point = drag.now.point;
+      this.gizmo.normal = drag.now.normal;
+      this.emit('planechange', drag.now);
+      this.render();
+    }, { capture: true });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      e.stopImmediatePropagation();
+      const now = drag.now;
+      drag = null;
+      canvas.classList.remove('on-gizmo');
+      if (now) this.emit('planedone', now);
+    };
+    canvas.addEventListener('pointerup', end, { capture: true });
+    canvas.addEventListener('pointercancel', end, { capture: true });
+  }
+
+  /** Move the section planes without rebuilding the materials: while a plane is dragged (same number of planes, no box). */
+  movePlanes(planes) {
+    if (this.box || !this.planes || planes.length !== this.planes.length) { this.setSections(planes, this.box); return; }
+    this.planes = planes;
+    planes.forEach((p, i) => {
+      const n = new THREE.Vector3(p[3], p[4], p[5]).normalize();
+      this.clip[i].set(n, -n.dot(this.local(p)));
+    });
+    this.render();
+  }
+
+  /** The surface under a spot on the canvas (CSS pixels): { point, normal } in model coordinates, the normal facing the camera; null for none. */
+  surfaceAt(x, y) {
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1), this.camera);
+    const kept = (h) => this.clip.every((pl) => pl.distanceToPoint(h.point) >= -1e-4);
+    const hit = ray.intersectObjects(this.model.children, false).find(kept);
+    if (!hit?.face) return null;
+    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    if (n.dot(ray.ray.direction) > 0) n.negate();
+    return { point: this.world(hit.point), normal: [n.x, n.y, n.z] };
+  }
+
+  /** What the view turns around and looks at (model coordinates), and the camera's direction. */
+  lookAt() {
+    const dir = this.camera.getWorldDirection(new THREE.Vector3());
+    const target = this.pivot || this.controls?.target || this.camera.position.clone().addScaledVector(dir, 10 * this.unit);
+    return { target: this.world(target), direction: [dir.x, dir.y, dir.z], distance: target.clone().sub(this.camera.position).length() };
   }
 
   // ---------- following another view (Compare: the newer file next to the clash report) ----------
@@ -992,6 +1230,7 @@ export class Viewer3D {
 
   render() {
     if (this.camera === this.ortho) this.fitDepth();
+    if (this.gizmoGroup) this.placeGizmo();
     this.renderer.render(this.scene, this.camera);
     this.emit('render');
   }

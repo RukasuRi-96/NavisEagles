@@ -184,3 +184,21 @@ snapped to metres, feet, inches, centimetres or millimetres when within × 1.25 
 A file with no cameras is taken to be in metres.
 In a file in feet, clash distances, test tolerances, clash points and coordinates are all in feet; Clash Viewer shows
 them in metres. Revit property values are always in feet (see Properties).
+
+## Review export: Navisworks viewpoints XML (`Review/NavisXml.cs`)
+
+Review comments are not written into the NWD. They are exported as the XML that Navisworks' own *Export Viewpoints*
+and *Import Viewpoints* use, whose schema Autodesk ships with Navisworks (`nw-exchange-12.0.xsd`).
+- `exchange` (with `units`) › `viewpoints` › `viewfolder` › `view`. Each view holds a `viewpoint`, a `clipplaneset`,
+  `comments` and `redlines`, in that order.
+- Camera: `projection` is `persp` or `ortho`; `height` is the vertical field of view in radians (persp) or the view's height
+  (ortho). The rotation is a quaternion (`a`, `b`, `c`, `d` = x, y, z, w) that turns the default camera, which looks
+  down −Z with +Y up.
+- Section planes: six `clipplane` slots, each `n · x = d`, keeping the side the normal points to (the *Top* plane has
+  normal (0, 0, −1)). Unused slots are written disabled. A section box is `mode="box"` with a `box` and an identity
+  `box-rotation`.
+- Markups: `rlcloud`, `rlarrow`, `rlline`, `rlellipse` and `rltext`. There is no freehand element, so a freehand stroke is
+  written as lines. The points are assumed to be in the same camera-plane coordinates as the markups in the NWD
+  (see Saved viewpoints); no example exported by Navisworks with markups has been checked yet.
+- The unit tests check the export's structure. During development it was also validated against the full schema,
+  which is Autodesk's and isn't kept in this repository.
