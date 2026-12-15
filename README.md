@@ -96,6 +96,7 @@ The **Review** tab is for your own comments, made the way Navisworks Freedom use
 
 - **💬 Comment** in the clash and Viewpoints tabs copies the clash (with a section box around it) or the viewpoint into Review.
 - **⛶** or **F11** shows only the 3D view, full screen. In Review, *Panels* hides the side panels, and the panels' edges can be dragged.
+- *Detail* (High by default) sets how much of the model loads once the view stops moving: *Normal*, *High* or *Highest*. Higher shows more small objects, but takes longer and needs a better graphics card.
 - Reviews are kept on your PC, one for each NWD (by its full path), and stay when the NWD is replaced by a newer one at the same place.
 
 ### Updating
@@ -114,11 +115,13 @@ If the program's folder can't be changed with your Windows account (for example 
 ## Limits
 
 - **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it never writes to the NWD: clash status changes go back as Excel or BCF, and review comments as the Navisworks viewpoints XML, which someone with Navisworks Manage imports.
-- **Review XML:** the file follows Navisworks' published viewpoints schema, but importing it into Navisworks hasn't been tried yet. The position of markups drawn on perspective views is the part most likely to need adjusting. Freehand markups become a series of lines, since the XML has no freehand shape.
+- **Review XML:** the file follows Navisworks' published viewpoints schema. The first file tried in Navisworks Manage 2027 (from 0.8.0) was refused with "The import failed"; 0.8.1 writes the schema address the way Navisworks does, but that hasn't been tried in Navisworks yet. The position of markups drawn on perspective views is the part most likely to need adjusting. Freehand markups become a series of lines, since the XML has no freehand shape.
 - **NWD only.** NWC and NWF files don't contain clash results.
 - **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files. So far (December 2026) it has been tested on three consultant NWDs saved in Navisworks 2026, and on one NWD with other models appended whose clash tests were saved in an older version.
   Each part of a file (clash tests, selection tree, properties, 3D model, viewpoints) is read on its own: if one can't be read, the rest still opens and a **⚠ note** beside the file name says what is missing. If that happens, or a file doesn't open at all, keep the file and report it.
 - Some shapes may show as plain boxes when their geometry can't be read. Lines (such as centrelines) aren't drawn.
+- **Large models:** a station model can have well over 100 million triangles, more than a PC's graphics card can draw at once, so the views load the largest objects in view first. Zoom in, or set *Detail* to *High* or *Highest* in Review, to see more of the small ones.
+- **Colours:** objects take the colours saved in their models. Colour overrides set in Navisworks (*Override Color*) aren't read yet, so those objects show in their model colour.
 - Viewpoints: objects hidden in a viewpoint, and colour or transparency overrides saved with it, aren't applied yet. Section planes are; a viewpoint's own section *box* isn't read yet.
   Comments on viewpoints are read in the same layout as clash comments, but the test file had none, so they are untested.
 - Navisworks' *Grid Location* isn't shown yet; the level is.

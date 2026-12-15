@@ -3,7 +3,7 @@
 // exported as Navisworks viewpoints XML, for someone with Navisworks Manage to import into the NWD.
 import * as api from './api.js';
 import { Viewer3D } from './viewer3d.js';
-import { ViewLoader, sceneStatus } from './loader.js';
+import { ViewLoader, sceneStatus, DETAIL } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { RedlinePad } from './redline.js';
 
@@ -149,6 +149,7 @@ export class ReviewScreen {
     const v = this.viewer = new Viewer3D($('rvCanvas'));
     v.setOptions({ colours: true, highlight: true, ghost: $('rvGhost').checked });
     this.loader = new ViewLoader(v, 'review', () => this.sceneExtra());
+    this.loader.budget = () => DETAIL[$('rvDetailLevel').value] || DETAIL.high;
     this.loader.onScene = (scene, full) => {
       $('rvStatus').textContent = sceneStatus(scene.info);
       if (full && !this.pivotSet && scene.info.focus > 0 && !this.current?.camera?.focal) { v.setPivotDistance(scene.info.focus); this.pivotSet = true; }
@@ -897,6 +898,9 @@ export class ReviewScreen {
     $('rvBack').onclick = () => this.backToSaved();
     $('rvShowMarkups').onchange = () => this.drawOverlay();
     $('rvGhost').onchange = (e) => this.viewer?.setOptions({ ghost: e.target.checked });
+    const detail = $('rvDetailLevel');
+    detail.value = DETAIL[localStorage.getItem('reviewDetail')] ? localStorage.getItem('reviewDetail') : 'high';
+    detail.onchange = () => { localStorage.setItem('reviewDetail', detail.value); if (this.viewer) this.loader.load({ quick: false }); };
     $('rvFull').onclick = () => this.toggleFull?.();
     $('rvPanels').onclick = () => this.togglePanels();
 

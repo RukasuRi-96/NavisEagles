@@ -34,6 +34,7 @@ Clash Viewer reads each part of a file separately, so a part it can't read is re
 | `LcOpNwdFragments` | Which geometry each tree node draws, with transforms, colours and bounding boxes | `Model/Fragments.cs` |
 | `LcOpNwdGeometry` | Triangle meshes | `Model/GeometryStore.cs` |
 | `LcOpSavedViewsElement` | Saved viewpoints and folders, with cameras, section planes, markups and comments | `Views/SavedViews.cs` |
+| `LcOpBackgroundElement` | The view's background: plain, graduated or horizon, and its colours | `Views/Background.cs` |
 
 ## Objects
 
@@ -143,7 +144,10 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   and n image files, each `[path]` and then either `[u32 0] [u32]` (the path only) or `[u32 1]` and the image itself
   (NWC models exported in 2026): a source name ("navis"), the file type ("png"), the size as an 8-byte-aligned `u64`,
   the bytes, then padding to 4 bytes (`Reader.SkipMaterialImage`). The selection tree's materials (`0xc8`) use the same layout.
-  Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
+  Materials `0x36`: 13 `f32` (ambient, diffuse, specular and emissive colours as RGB from 0 to 1, then the shininess),
+  then an `f32` transparency (0 for most objects, 0.9 for clear glass). Clash Viewer draws the diffuse colour.
+  Before 0.8.1 the shininess (often 0.244, 0.5 or 0.6) was read as the transparency, which made about a third of
+  the objects see-through and their colours pale. Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, the normals, then a
   face header `(0, n, b, n)` for n faces of b bits each and the face data (`(n × b + 31) / 32` words):
   - b = 3: the faces are triangles (models published from Autodesk Docs; the leading 0 may be missing).
@@ -175,6 +179,19 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
 - Then the comments: a `u32` count, each in the Clash Detective comment layout (author, text, time, status, id). The test file had no viewpoint comments, so this part is unconfirmed.
 - Not read yet: hidden objects, colour and transparency overrides, and a viewpoint's own section box.
 
+## Background and lighting
+
+- `LcOpBackgroundElement`: a `u32` mode (0 plain, 1 graduated, 2 horizon), a `u32`, then colours as `f64` RGB from 0 to 1:
+  the plain colour; the graduated top and bottom; the horizon's sky, sky at the horizon, ground at the horizon and
+  ground; then one more `f64` (`Views/Background.cs`). The files seen so far use a blue graduated background.
+- `LcOpHeadlightElement` (16 bytes) holds the headlight's ambient (0.3) and intensity (1.0) as `f64`; `LcOpLightsElement`
+  holds the scene lights. Clash Viewer doesn't read them: its own lighting is tuned to look like Navisworks' *Shaded*
+  mode with *Full Lights*, with the colours kept in display (sRGB) space as Navisworks does.
+- `LcOpShadOverridesElement`: a `u32` count, then per entry a `u32` object id and a `u32` (0x101 seen), then a `u32`.
+  In the one file with entries, the objects had the same colour as their neighbours, so these are not colour
+  overrides; what they are is not known. Where Navisworks keeps colour overrides set with *Override Color* is not
+  known yet.
+
 ## Units
 
 No field giving the file's length unit has been found. Instead, every saved camera (clash
@@ -189,6 +206,9 @@ them in metres. Revit property values are always in feet (see Properties).
 
 Review comments are not written into the NWD. They are exported as the XML that Navisworks' own *Export Viewpoints*
 and *Import Viewpoints* use, whose schema Autodesk ships with Navisworks (`nw-exchange-12.0.xsd`).
+- The root names the schema as `xsi:noNamespaceSchemaLocation="http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd"`,
+  exactly as Navisworks' own exports do. Version 0.8.0 left out `/us`, and Navisworks Manage 2027 answered
+  "The import failed". Numbers are written with ten decimals, as Navisworks writes them.
 - `exchange` (with `units`) › `viewpoints` › `viewfolder` › `view`. Each view holds a `viewpoint`, a `clipplaneset`,
   `comments` and `redlines`, in that order.
 - Camera: `projection` is `persp` or `ortho`; `height` is the vertical field of view in radians (persp) or the view's height

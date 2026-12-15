@@ -202,10 +202,13 @@ public sealed class Fragments
             }
             case 0x36:
             {
+                // ambient, diffuse, specular and emissive colours and shininess (13 f32), then the transparency
+                // (f32: 0 for most objects, 0.9 for clear glass). The shininess (often 0.244 or 0.5) is not a transparency.
                 var m = r.F32s(13);
-                r.U32();
+                float transparency = r.F32();
+                if (!(transparency >= 0)) transparency = 0;
                 int rgb = (Byte(m[3]) << 16) | (Byte(m[4]) << 8) | Byte(m[5]);
-                o = new MatObj(rgb, m[12]);
+                o = new MatObj(rgb, Math.Min(transparency, 1));
                 break;
             }
             case 0x5d:

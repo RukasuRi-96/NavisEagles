@@ -362,6 +362,7 @@ public sealed partial class ViewerApi : IDisposable
             unitsPerMetre = d.UnitsPerMetre,
             hasGeometry = d.Geometry != null,
             bounds = d.ModelBounds is { } b ? new { min = b.Min, max = b.Max } : null,
+            background = d.Background is { } bg ? new { mode = bg.Mode, colors = bg.Colors.Select(c => $"#{c:x6}").ToArray() } : null,
             views = d.Views.All.Count,
             warnings = d.Warnings,
             clashWarning = d.Clashes.Warning,

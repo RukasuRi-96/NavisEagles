@@ -3,6 +3,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 
+// Colours are lit as Navisworks lights them: straight on the colour values, with no conversion to linear light
+// and back (which brightens every shaded face and washes the colours out).
+THREE.ColorManagement.enabled = false;
+
 export const ITEM_COLORS = { 1: 0xe53935, 2: 0x43a047 };
 const GHOST_COLOR = 0x9aa6b2;
 const SOLID_COLOR = 0xc9d0d8;
@@ -36,6 +40,22 @@ export function parseScene(buf) {
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
+// the background set in the NWD (GET /api/doc: background), drawn behind the model in its own colours
+const live = new Set();
+let fileBackground = null;
+/** Use the NWD's background ({ mode, colors }) behind views that show the model in its own colours. */
+export function setFileBackground(bg) {
+  fileBackground = bg || null;
+  for (const v of live) v.applyBackground();
+}
+function backgroundCss(bg) {
+  if (!bg?.colors?.length) return '';
+  const c = bg.colors;
+  if (bg.mode === 'graduated' && c.length >= 2) return `linear-gradient(${c[0]}, ${c[1]})`;
+  if (bg.mode === 'horizon' && c.length >= 4) return `linear-gradient(${c[0]}, ${c[1]} 50%, ${c[2]} 50%, ${c[3]})`;
+  return c[0];
+}
+
 // round sprites for clash points, drawn once
 let disc = null;
 let ring = null;
@@ -46,7 +66,7 @@ function spriteTexture(draw) {
   c.width = c.height = 64;
   draw(c.getContext('2d'));
   const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
+  t.colorSpace = THREE.NoColorSpace;
   return t;
 }
 function discTexture() {
@@ -93,19 +113,24 @@ export class Viewer3D {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: !interactive });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setClearColor(0xeef1f5, 0);
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.localClippingEnabled = true;
     this.scene = new THREE.Scene();
     this.persp = new THREE.PerspectiveCamera(50, 1, 0.02, 50000);
     this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 50000);
     for (const c of [this.persp, this.ortho]) {
       c.up.copy(Z);
-      const light = new THREE.DirectionalLight(0xffffff, 1.3);
+      // a light from just above and right of the eye, as Navisworks' lights fall: faces turned towards
+      // the viewer get their full colour, faces turned away about 0.6 of it
+      const light = new THREE.DirectionalLight(0xffffff, 0.3 * Math.PI);
       light.position.set(0.4, 0.8, 1);
       c.add(light);
       this.scene.add(c);
     }
     this.camera = this.persp;
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa4ae, 2.1));
+    // light from all round: 0.72 of the colour on faces looking up, 0.52 looking down
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xb8b8b8, 0.72 * Math.PI));
+    live.add(this);
     this.model = new THREE.Group();
     this.scene.add(this.model);
     this.overlay = new THREE.Group();   // section box outline and clash marker: never cut away
@@ -263,7 +288,15 @@ export class Viewer3D {
       m.material.dispose();
       m.material = this.material(m.userData);
     }
+    this.applyBackground();
     this.render();
+  }
+
+  /** The NWD's own background behind the model in its own colours (not see-through); the usual one otherwise. */
+  applyBackground() {
+    const el = this.canvas.parentElement;
+    if (!el) return;
+    el.style.background = this.opts.colours && !this.opts.ghost ? backgroundCss(fileBackground) : '';
   }
 
   // ---------- section planes and box ----------
@@ -1243,6 +1276,7 @@ export class Viewer3D {
   }
 
   dispose() {
+    live.delete(this);
     this.clear();
     this.controls?.dispose();
     this.renderer.dispose();

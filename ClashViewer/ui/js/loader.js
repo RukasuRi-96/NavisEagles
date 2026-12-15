@@ -6,6 +6,9 @@ import { parseScene } from './viewer3d.js';
 const QUICK = 250000;
 const FULL = 1600000;
 
+/** Triangles to load once the camera stops, for each detail level a view can offer. */
+export const DETAIL = { normal: FULL, high: 4000000, highest: 8000000 };
+
 export class ViewLoader {
   /**
    * viewer: a Viewer3D. channel: a name for this view (a newer request cancels an older one on the
@@ -14,6 +17,7 @@ export class ViewLoader {
    */
   constructor(viewer, channel, extra, endpoint = '/api/scene') {
     this.viewer = viewer;
+    this.budget = () => FULL;   // triangles for the full load; a view with a detail setting replaces this
     this.channel = channel;
     this.extra = extra;
     this.endpoint = endpoint;
@@ -36,13 +40,14 @@ export class ViewLoader {
     const base = { ...this.viewer.cameraRequest(), ...extra, channel: this.channel };
     this.onBusy?.(true);
     try {
-      for (const budget of quick ? [QUICK, FULL] : [FULL]) {
+      const full = Math.max(QUICK, this.budget() || FULL);
+      for (const budget of quick ? [QUICK, full] : [full]) {
         const buf = await postBuffer(this.endpoint, { ...base, budget });
         // an empty answer: a newer request for this view replaced this one
         if (token !== this.token || !buf.byteLength) return;
         const scene = parseScene(buf);
         this.viewer.setScene(scene);
-        this.onScene?.(scene, budget === FULL);
+        this.onScene?.(scene, budget === full);
         // done when everything in view fitted in the first pass
         if (scene.info.triangles < budget * 0.9) break;
       }

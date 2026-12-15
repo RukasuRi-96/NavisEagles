@@ -57,6 +57,8 @@ public sealed partial class NwdDocument : IDisposable
     /// cameras stay in the file's units; clash distances and tolerances are converted to metres on reading.
     /// </summary>
     public double UnitsPerMetre { get; private set; } = 1;
+    /// <summary>The background set in Navisworks, or null when the file has none we can read.</summary>
+    public Background? Background { get; private set; }
     public Dictionary<string, double> Timings { get; } = new();
 
     (double[] Min, double[] Max)? bounds;
@@ -147,6 +149,11 @@ public sealed partial class NwdDocument : IDisposable
                 if (Views.Warning != null) Warnings.Add(Views.Warning);
             });
         Mark("views");
+
+        var bgEntry = Container.Find("LcOpBackgroundElement");
+        if (bgEntry != null)
+            try { Background = Background.Read(Container.ReadAll(bgEntry)); }
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentException) { Background = null; }
 
         // Navisworks keeps the coordinates in the units of the first model loaded (feet for models from Revit)
         // and stores no flag for it that we know of; every camera does store its walk-through avatar, 1.8 m

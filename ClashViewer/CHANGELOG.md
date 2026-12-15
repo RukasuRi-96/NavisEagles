@@ -4,6 +4,17 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.8.1
+
+### Review XML for Navisworks
+- Fixes the likely cause of "The import failed" when importing the review XML into Navisworks Manage 2027 (not yet confirmed in Navisworks): the file now names Navisworks' schema at the exact address Navisworks itself writes, and writes numbers the way Navisworks does.
+
+### Colours like Navisworks
+- Fixes pale, see-through colours. About a third of the objects were drawn partly transparent, because the material's shininess was read as its transparency. Only objects that really are transparent, such as glass, are see-through now.
+- Lighting is set to look like Navisworks' *Shaded* mode with *Full Lights*: stronger, fuller colours.
+- The Navisworks and Review views show the NWD's own background (in most files the blue sky gradient), as Navisworks does.
+- **Detail** in Review: *Normal*, *High* (the new usual) or *Highest*. High loads about two and a half times as many objects as before once the view stops moving, so more of the small items, such as louvres and fittings, are drawn.
+
 ## 0.8.0
 
 ### Review: comment on the model for Navisworks

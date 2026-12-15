@@ -63,6 +63,11 @@ public class ReviewTests
         var root = doc.Root!;
         Assert.Equal("exchange", root.Name.LocalName);
         Assert.Equal("ft", (string?)root.Attribute("units"));
+        // the schema address Navisworks writes itself: with another one, Navisworks refuses the file
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        Assert.Equal("http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd", (string?)root.Attribute(xsi + "noNamespaceSchemaLocation"));
+        // numbers with ten decimals, as Navisworks writes them
+        Assert.Matches(@"^-?\d+\.\d{10}$", (string)root.Descendants("pos3f").First().Attribute("x")!);
         var top = root.Element("viewpoints")!.Element("viewfolder")!;
         Assert.Equal(NavisXml.RootFolder, (string?)top.Attribute("name"));
         // the view's own folders under ours

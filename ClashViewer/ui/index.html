@@ -291,6 +291,8 @@
           <button class="tool attention-able" id="rvBack" title="Back to the selected viewpoint, with its markups (V)">Saved view</button>
           <label class="tool check" title="Show the markups of the viewpoint (M)"><input type="checkbox" id="rvShowMarkups" checked> Markups</label>
           <label class="tool check" title="See through the model"><input type="checkbox" id="rvGhost"> See-through</label>
+          <label class="tool check" title="How much of the model to load once the view stops moving. More detail shows more small objects but takes longer to load and needs a better graphics card.">Detail
+            <select id="rvDetailLevel"><option value="normal">Normal</option><option value="high">High</option><option value="highest">Highest</option></select></label>
           <button class="tool" id="rvPanels" title="Hide or show the side panels, for a bigger view">◫ Panels</button>
           <button class="tool" id="rvFull" title="Full screen: the view and these tools alone (F11; Esc to leave)">⛶ Full screen</button>
         </div>
@@ -381,6 +383,7 @@
       <li><b>Section › Box</b>: a box around the view; move each face on its own with its slider or by dragging a blue handle.</li>
       <li><b>P</b>: planes on or off · <b>B</b>: box on or off · <b>H</b>: whole model · <b>V</b>: back to the saved view · <b>M</b>: markups on or off · <b>↑ / ↓</b>: previous or next viewpoint</li>
       <li><b>Export XML for Navisworks</b> saves the viewpoints with their comments, markups and section cuts as a Navisworks viewpoints file. Someone with Navisworks Manage or Simulate opens the NWD, right-clicks in <i>Saved Viewpoints</i>, chooses <i>Import Viewpoints</i>, and saves the NWD. <b>Import XML</b> reads such a file back, from this program or from Navisworks (<i>Export Viewpoints</i>).</li>
+      <li><b>Detail</b> sets how much of the model loads once the view stops moving. A station model is too big to draw whole, so the largest objects in view load first: <i>High</i> (the usual) loads about two and a half times as many as the other tabs, and <i>Highest</i> more again, but needs a better graphics card and takes longer.</li>
       <li>The review is kept on this computer for each NWD, and stays when the NWD is updated.</li>
     </ul>
     <h3>Screen size</h3>

@@ -1,5 +1,5 @@
 import * as api from './api.js';
-import { Viewer3D, parseScene, clashCameras } from './viewer3d.js';
+import { Viewer3D, parseScene, clashCameras, setFileBackground } from './viewer3d.js';
 import { ViewLoader, sceneStatus } from './loader.js';
 import { ViewsScreen } from './views.js';
 import { ReviewScreen } from './review.js';
@@ -267,6 +267,7 @@ async function showRecent() {
 
 async function loadDoc() {
   const doc = await api.getJson('/api/doc');
+  setFileBackground(doc.background);
   state.doc = doc;
   Viewer3D.unit = doc.unitsPerMetre || 1;
   // a newer file stays open: its clashes are checked again against this report

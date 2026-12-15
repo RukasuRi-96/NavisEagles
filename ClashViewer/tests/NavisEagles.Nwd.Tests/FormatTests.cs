@@ -451,7 +451,7 @@ public class FormatTests
         w.U32(id).U32(0x0d).F64(0).U32(0).U32(1).U32(0).U32(node + 1)
             .U32(id + 1).U32(0x0e).F64(100, 200, 300)
             .U32(id + 2).U32(0x37).U32(appFlags)
-            .U32(id + 3).U32(0x36).F32(0, 0, 0, 1f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0.25f).U32(0);
+            .U32(id + 3).U32(0x36).F32(0, 0, 0, 1f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0.5f).F32(0.25f);
         if (materialJson != null) w.U32(id + 4).U32(0xb9).I32(-1).Str(materialJson).U32(0);
         w.U32(0x1b02);
         w.U32(id + 5).U32(0x5d).F32(-1, -1, -1, 1, 1, 1);
@@ -470,6 +470,7 @@ public class FormatTests
         Assert.Equal((0, 1), (f.Node[0], f.Node[1]));
         Assert.Equal((0, 1), (f.Geometry[0], f.Geometry[1]));
         Assert.Equal(0xff8000, f.Color[1]);
+        // the last value is the transparency; the one before it (0.5) is the shininess
         Assert.Equal(0.25f, f.Transparency[1]);
         Assert.Equal(99.0, f.Box[6]);
     }
@@ -508,7 +509,7 @@ public class FormatTests
             w.U32(id).U32(0x0d).F64(0).U32(0).U32(1).U32(0).U32(node + 1)
                 .U32(id + 1).U32(0x0e).F64(100, 200, 300)
                 .U32(id + 2).U32(0x37).U32(0x61)
-                .U32(id + 3).U32(0x36).F32(0, 0, 0, 1f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0.25f).U32(0)
+                .U32(id + 3).U32(0x36).F32(0, 0, 0, 1f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0.5f).F32(0.25f)
                 .U32(id + 4).U32(0xb9).Str("{\"name\":\"Galvanized\"}").I32(-1).U32(2);
             Image(w, @"C:\Temp\thumb.png", 0);
             Image(w, @"C:\Temp\Metal.Galvanized.png", 101 + (int)id);

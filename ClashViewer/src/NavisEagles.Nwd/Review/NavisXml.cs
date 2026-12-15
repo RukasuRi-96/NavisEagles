@@ -17,6 +17,11 @@ namespace NavisEagles.Nwd.Review;
 public static class NavisXml
 {
     /// <summary>The folder the exported viewpoints are put in, in Navisworks' Saved Viewpoints.</summary>
+    /// <summary>
+    /// The schema address Navisworks writes in its own exports. Version 0.8.0 wrote it without "/us", and
+    /// Navisworks Manage 2027 refused that file ("The import failed").
+    /// </summary>
+    public const string SchemaLocation = "http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd";
     public const string RootFolder = "Clash Viewer review";
 
     static readonly (string Name, double PerMetre)[] Units =
@@ -63,7 +68,7 @@ public static class NavisXml
             w.WriteStartElement("exchange");
             w.WriteAttributeString("xmlns", "xsi", null, "http://www.w3.org/2001/XMLSchema-instance");
             w.WriteAttributeString("xsi", "noNamespaceSchemaLocation", "http://www.w3.org/2001/XMLSchema-instance",
-                "http://download.autodesk.com/navisworks/schemas/nw-exchange-12.0.xsd");
+                SchemaLocation);
             w.WriteAttributeString("units", UnitName(u));
             w.WriteAttributeString("filename", nwdName);
             w.WriteAttributeString("filepath", "");
@@ -402,7 +407,8 @@ public static class NavisXml
 
     static double At(double[]? a, int i) => a != null && i < a.Length && double.IsFinite(a[i]) ? a[i] : 0;
 
-    static string F(double v) => (double.IsFinite(v) ? v : 0).ToString("0.0#########", CultureInfo.InvariantCulture);
+    // numbers as Navisworks writes them: ten decimals
+    static string F(double v) => (double.IsFinite(v) ? v : 0).ToString("0.0000000000", CultureInfo.InvariantCulture);
 
     /// <summary>Text without characters XML cannot hold.</summary>
     static string Clean(string? s) => new((s ?? "").Where(ch => ch is '\t' or '\n' or '\r' || (ch >= ' ' && ch != '￾' && ch != '￿')).ToArray());
