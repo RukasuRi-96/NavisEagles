@@ -1,7 +1,7 @@
 // Drawing markups (redlines) over a 3D view, as Navisworks' Redline tools do: cloud, arrow, line,
 // ellipse, freehand and text, and erasing. Points are kept in the camera's own plane (see markup.js),
 // so they line up with the model while the camera stays at the viewpoint they were drawn on.
-import { drawMarkups } from './markup.js';
+import { drawMarkups, cloudArcs } from './markup.js';
 
 export class RedlinePad {
   /**
@@ -98,7 +98,8 @@ export class RedlinePad {
     if (d.kind === 'cloud') {
       // a revision cloud round the box dragged
       const [a, b] = [d.start, d.pts[1]];
-      pts = [plane(a), plane({ x: b.x, y: a.y }), plane(b), plane({ x: a.x, y: b.y })];
+      const box = [plane(a), plane({ x: b.x, y: a.y }), plane(b), plane({ x: a.x, y: b.y })];
+      return { kind: d.kind, points: cloudArcs(box.flat()), color: this.color, thickness: this.thickness };
     } else if (d.kind === 'freehand') {
       pts = d.pts.map(plane);
     } else {

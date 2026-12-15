@@ -3,6 +3,12 @@ using System.Buffers.Binary;
 namespace NavisEagles.Nwd.Model;
 
 /// <summary>What the camera sees, for <see cref="ViewSceneBuilder"/>. All coordinates are in metres, in the model's coordinates.</summary>
+/// <summary>
+/// One step of hiding or showing in the selection tree: op "hide", "ghost" (see-through) or "show" (neither), on tree
+/// nodes with everything under them; no nodes: the whole model.
+/// </summary>
+public sealed record VisibilityStep(string Op, int[]? Nodes);
+
 public sealed class ViewRequest
 {
     public double[] Position { get; init; } = [0, 0, 0];
@@ -40,6 +46,13 @@ public sealed class ViewRequest
     /// <summary>Fragments to leave out (true), for example models that a newer copy in the same file replaces.</summary>
     public bool[]? Hidden { get; init; }
     /// <summary>
+    /// What was hidden or made see-through in the selection tree, in the order it was done: each step acts on
+    /// tree nodes with everything under them ("hide", "ghost" for see-through, "show" to undo both).
+    /// </summary>
+    public VisibilityStep[]? Visibility { get; init; }
+    /// <summary>Tree nodes selected (in Review): drawn in the selection colour, with everything under them.</summary>
+    public int[]? SelectNodes { get; init; }
+    /// <summary>
     /// When the request is in another file's coordinates: a point p of the request is <c>FrameScale * p + FrameOffset</c>
     /// in this file. The scene is then drawn in the request's coordinates, so two files can be shown side by side.
     /// </summary>
@@ -56,11 +69,26 @@ public sealed class ViewRequest
 /// </summary>
 public static class ViewSceneBuilder
 {
-    public static byte[] Build(NwdDocument doc, ViewRequest v, CancellationToken cancel, out SceneStats stats)
+    /// <summary>What a camera sees, largest on screen first (see <see cref="Pick"/>).</summary>
+    internal sealed class Picked
     {
-        var st = stats = new SceneStats();
+        public required List<(double Size, int F)> List;
+        public required Dictionary<int, SceneRole> Highlight;
+        /// <summary>Per fragment: 2 when it is drawn see-through (null: none).</summary>
+        public byte[]? Flags;
+        /// <summary>The point positions are given relative to (the request's coordinates), and in this file.</summary>
+        public required double[] ViewOrigin, Origin;
+        /// <summary>A point of the request is FrameScale * p + FrameOffset in this file.</summary>
+        public double FrameScale;
+    }
+
+    /// <summary>
+    /// The objects the camera sees that are not cut away or hidden, largest on screen first (clash items first of all),
+    /// with the distance to the first object straight ahead in <paramref name="st"/>.
+    /// </summary>
+    internal static Picked Pick(NwdDocument doc, ViewRequest v, SceneStats st, CancellationToken cancel)
+    {
         var fr = doc.Fragments ?? throw new InvalidOperationException("No geometry in this file.");
-        var geo = doc.Geometry ?? throw new InvalidOperationException("No geometry in this file.");
         // the request in this file's coordinates
         double fs = v.FrameScale > 0 && double.IsFinite(v.FrameScale) ? v.FrameScale : 1;
         double[] ft = v.FrameOffset is { Length: 3 } ? v.FrameOffset : [0, 0, 0];
@@ -71,6 +99,30 @@ public static class ViewSceneBuilder
         double[]? bmin = v.BoxMin is { Length: 3 } ? M(v.BoxMin) : null, bmax = v.BoxMax is { Length: 3 } ? M(v.BoxMax) : null;
         double[]? amin = v.AroundMin is { Length: 3 } ? M(v.AroundMin) : null, amax = v.AroundMax is { Length: 3 } ? M(v.AroundMax) : null;
         var hidden = v.Hidden is { } hid && hid.Length == fr.Count ? hid : null;
+
+        // hidden (1), see-through (2) and selected (4) objects chosen in the selection tree, with everything under them
+        byte[]? flags = null;
+        int selected = 0;
+        void Each(int top, Action<int> act)
+        {
+            if (top < 0 || top >= doc.Tree.Count) return;
+            flags ??= new byte[fr.Count];
+            int end = doc.Tree.SubtreeEnd(top);
+            for (int n = top; n < end; n++)
+                foreach (var f in fr.OfNode(n)) act(f);
+        }
+        foreach (var step in v.Visibility ?? [])
+        {
+            byte set = step.Op switch { "hide" => 1, "ghost" => 2, _ => 0 };
+            if (step.Nodes == null)   // the whole model
+            {
+                flags ??= new byte[fr.Count];
+                for (int f = 0; f < fr.Count; f++) flags[f] = (byte)((flags[f] & ~3) | set);
+            }
+            else foreach (var top in step.Nodes) Each(top, f => flags![f] = (byte)((flags[f] & ~3) | set));
+        }
+        foreach (var top in v.SelectNodes ?? [])
+            Each(top, f => { if ((flags![f] & 4) == 0) selected++; flags[f] |= 4; });
 
         // camera frame
         var d = Norm(v.Direction);
@@ -100,6 +152,8 @@ public static class ViewSceneBuilder
         for (int f = 0; f < fr.Count; f++)
         {
             if (fr.Primitive[f] != 4 || fr.Geometry[f] < 0 || hidden != null && hidden[f]) continue;
+            bool item = highlight.ContainsKey(f);
+            if (flags != null && (flags[f] & 1) != 0 && !item) continue;
             int b = 6 * f;
             double cx = (box[b] + box[b + 3]) / 2, cy = (box[b + 1] + box[b + 4]) / 2, cz = (box[b + 2] + box[b + 5]) / 2;
             double hx = (box[b + 3] - box[b]) / 2, hy = (box[b + 4] - box[b + 1]) / 2, hz = (box[b + 5] - box[b + 2]) / 2;
@@ -107,7 +161,6 @@ public static class ViewSceneBuilder
             double rad = Math.Sqrt(hx * hx + hy * hy + hz * hz);
 
             if (bmin != null && bmax != null && !Meets(box, b, bmin, bmax)) continue;
-            bool item = highlight.ContainsKey(f);
             if (!item && (v.ItemsOnly || amin != null && amax != null && !Meets(box, b, amin, amax))) continue;
             bool cut = false;
             foreach (var p in planes)
@@ -138,11 +191,13 @@ public static class ViewSceneBuilder
                 size = z <= rad ? 1e9 : rad / (z * tanY);
             }
             st.InView++;
-            if (!item && size < v.MinSize) continue;
-            picked.Add((item ? double.MaxValue : size, f));
+            // what is selected comes first, unless that is too much to load (a whole model file)
+            bool chosen = !item && flags != null && (flags[f] & 4) != 0 && selected <= 20_000;
+            if (!item && !chosen && size < v.MinSize) continue;
+            picked.Add((item ? double.MaxValue : chosen ? 1e12 : size, f));
 
-            // distance to the first object straight ahead, so orbiting turns around something sensible
-            if (Math.Abs(x) <= hx + hy + hz && Math.Abs(y) <= hx + hy + hz)
+            // distance to the first solid object straight ahead, so orbiting turns around something sensible
+            if (Math.Abs(x) <= hx + hy + hz && Math.Abs(y) <= hx + hy + hz && (flags == null || (flags[f] & 3) == 0))
             {
                 double t = RayBox(position, d, box, b);
                 if (t > 0 && t < focus) focus = t;
@@ -150,6 +205,18 @@ public static class ViewSceneBuilder
         }
         picked.Sort((a, b) => b.size.CompareTo(a.size));
         cancel.ThrowIfCancellationRequested();
+        st.Focus = focus == double.MaxValue ? -1 : focus / fs;
+        return new Picked { List = picked, Highlight = highlight, Flags = flags, ViewOrigin = viewOrigin, Origin = o, FrameScale = fs };
+    }
+
+    public static byte[] Build(NwdDocument doc, ViewRequest v, CancellationToken cancel, out SceneStats stats)
+    {
+        var st = stats = new SceneStats();
+        var fr = doc.Fragments ?? throw new InvalidOperationException("No geometry in this file.");
+        var geo = doc.Geometry ?? throw new InvalidOperationException("No geometry in this file.");
+        var pk = Pick(doc, v, st, cancel);
+        var picked = pk.List;
+        double fs = pk.FrameScale;
 
         // decode in parallel, a block at a time, until the budget is used
         var batches = new Dictionary<(SceneRole, int, int), Batch>();
@@ -161,26 +228,26 @@ public static class ViewSceneBuilder
             int end = Math.Min(picked.Count, start + Block);
             var meshes = new Mesh?[end - start];
             Parallel.For(start, end, new ParallelOptions { CancellationToken = cancel }, i =>
-                meshes[i - start] = geo.CachedMesh(fr.Geometry[picked[i].f]));
+                meshes[i - start] = geo.CachedMesh(fr.Geometry[picked[i].F]));
             for (int i = start; i < end && budget > 0; i++)
             {
                 var mesh = meshes[i - start];
                 if (mesh == null || mesh.Indices.Length == 0) { st.BoxFallbacks++; continue; }
-                int f = picked[i].f;
-                var role = highlight.GetValueOrDefault(f, SceneRole.Context);
+                int f = picked[i].F;
+                var role = pk.Highlight.GetValueOrDefault(f, SceneRole.Context);
                 float opacity = 1 - Math.Clamp(fr.Transparency[f], 0, 0.9f);
+                if (pk.Flags != null && (pk.Flags[f] & 2) != 0 && role == SceneRole.Context) opacity = Math.Min(opacity, 0.25f);
                 var key = (role, fr.Color[f], (int)Math.Round(opacity * 20));
                 if (!batches.TryGetValue(key, out var bt))
                     batches[key] = bt = new Batch { Role = role, Color = fr.Color[f], Opacity = opacity };
-                bt.Add(mesh, fr.Xform[f], o, 1 / fs);
+                bt.Add(mesh, fr.Xform[f], pk.Origin, 1 / fs);
                 int tris = mesh.Indices.Length / 3;
                 budget -= tris;
                 st.Triangles += tris;
                 if (role == SceneRole.Context) st.ContextFragments++; else st.ItemFragments++;
             }
         }
-        st.Focus = focus == double.MaxValue ? -1 : focus / fs;
-        return SceneBuilder.Write(batches.Values.Select(b => (b.Role, b.Color, b.Opacity, b.Pos, b.Idx)), viewOrigin, st);
+        return SceneBuilder.Write(batches.Values.Select(b => (b.Role, b.Color, b.Opacity, b.Pos, b.Idx)), pk.ViewOrigin, st);
     }
 
     sealed class Batch
@@ -207,10 +274,10 @@ public static class ViewSceneBuilder
     }
 
     /// <summary>Whether fragment box b reaches into the box min..max.</summary>
-    static bool Meets(double[] box, int b, double[] min, double[] max) =>
+    internal static bool Meets(double[] box, int b, double[] min, double[] max) =>
         box[b] <= max[0] && box[b + 3] >= min[0] && box[b + 1] <= max[1] && box[b + 4] >= min[1] && box[b + 2] <= max[2] && box[b + 5] >= min[2];
 
-    static double RayBox(double[] p, double[] d, double[] box, int b)
+    internal static double RayBox(double[] p, double[] d, double[] box, int b)
     {
         double t0 = 0, t1 = double.MaxValue;
         for (int a = 0; a < 3; a++)

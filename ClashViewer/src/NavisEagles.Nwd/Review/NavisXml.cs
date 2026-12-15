@@ -22,7 +22,10 @@ public static class NavisXml
     /// Navisworks Manage 2027 refused that file ("The import failed").
     /// </summary>
     public const string SchemaLocation = "http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd";
-    public const string RootFolder = "Clash Viewer review";
+    public const string RootFolder = "Eagles Clash Viewer review";
+
+    /// <summary>The top folder's name before version 0.9, still recognised when its XML is read back.</summary>
+    const string OldRootFolder = "Clash Viewer review";
 
     static readonly (string Name, double PerMetre)[] Units =
         [("m", 1), ("ft", 1 / 0.3048), ("in", 1 / 0.0254), ("cm", 100), ("mm", 1000), ("yrd", 1 / 0.9144), ("km", 0.001), ("mi", 1 / 1609.344)];
@@ -75,7 +78,7 @@ public static class NavisXml
             w.WriteStartElement("viewpoints");
             w.WriteStartElement("viewfolder");
             w.WriteAttributeString("name", RootFolder);
-            w.WriteAttributeString("guid", StableGuid(RootFolder + "\u0001" + nwdName));
+            w.WriteAttributeString("guid", StableGuid(OldRootFolder + "\u0001" + nwdName));   // the same as before the name changed
 
             int commentId = 1;
             // views grouped by their folder path, folders in the order first used
@@ -119,7 +122,7 @@ public static class NavisXml
             w.WriteStartElement("viewfolder");
             w.WriteAttributeString("name", f.Name);
             var inner = path.Append(f.Name).ToList();
-            w.WriteAttributeString("guid", StableGuid(RootFolder + "\u0001" + string.Join("\u0001", inner)));
+            w.WriteAttributeString("guid", StableGuid(OldRootFolder + "\u0001" + string.Join("\u0001", inner)));
             WriteFolder(w, f, inner, ref commentId, u, rmin, rmax);
             w.WriteEndElement();
         }
@@ -227,7 +230,7 @@ public static class NavisXml
         // the range: the model's extent, else what the section itself spans
         double[] lo, hi;
         if (rmin is { Length: 3 } && rmax is { Length: 3 }) { lo = rmin; hi = rmax; }
-        else if (box) { lo = s.BoxMin!; hi = s.BoxMax!; }
+        else if (box) (lo, hi) = TurnedBox.Extent(s.BoxMin!, s.BoxMax!, s.BoxRotation);
         else
         {
             var pts = planes.Select(p => p.Point).Append(c.Position).ToList();
@@ -278,16 +281,17 @@ public static class NavisXml
         w.WriteEndElement(); // clipplanes
         if (box)
         {
+            var (bmin, bmax, q) = TurnedBox.ToNavisworks(s.BoxMin!, s.BoxMax!, s.BoxRotation);
             w.WriteStartElement("box");
-            Box3(w, s.BoxMin!, s.BoxMax!);
+            Box3(w, bmin, bmax);
             w.WriteEndElement();
             w.WriteStartElement("box-rotation");
             w.WriteStartElement("rotation");
             w.WriteStartElement("quaternion");
-            w.WriteAttributeString("a", F(0));
-            w.WriteAttributeString("b", F(0));
-            w.WriteAttributeString("c", F(0));
-            w.WriteAttributeString("d", F(1));
+            w.WriteAttributeString("a", F(q[0]));
+            w.WriteAttributeString("b", F(q[1]));
+            w.WriteAttributeString("c", F(q[2]));
+            w.WriteAttributeString("d", F(q[3]));
             w.WriteEndElement();
             w.WriteEndElement();
             w.WriteEndElement();
@@ -320,12 +324,16 @@ public static class NavisXml
                 w.WriteEndElement();
                 break;
             case "cloud":
+            {
+                // Navisworks draws an arc from each corner through the next point to the corner after it
+                var c = Clouds.IsBox(p) ? Clouds.Arcs(p) : p;
                 Start("rlcloud");
                 w.WriteStartElement("points");
-                for (int i = 0; i + 1 < p.Length; i += 2) Pos2(w, p[i], p[i + 1]);
+                for (int i = 0; i + 1 < c.Length; i += 2) Pos2(w, c[i], c[i + 1]);
                 w.WriteEndElement();
                 w.WriteEndElement();
                 break;
+            }
             case "freehand":
             {
                 // the schema has no freehand stroke: write it as a chain of short lines, at most 400
@@ -509,7 +517,7 @@ public static class NavisXml
                     case "animation":
                         string name = (string?)e.Attribute("name") ?? "";
                         // our own export's folder is left out, so a round trip keeps the same folders
-                        bool ours = folders.Count == 0 && name == RootFolder && e.Name.LocalName == "viewfolder";
+                        bool ours = folders.Count == 0 && (name == RootFolder || name == OldRootFolder) && e.Name.LocalName == "viewfolder";
                         Walk(e, ours ? folders : folders.Append(name).ToList());
                         break;
                     case "view":
@@ -568,7 +576,13 @@ public static class NavisXml
                 var b = cps.Element("box")?.Element("box3f");
                 var lo = P3(b?.Element("min"));
                 var hi = P3(b?.Element("max"));
-                if (lo != null && hi != null) v.Section = new ReviewSection { Mode = "box", BoxMin = Scale(lo, k), BoxMax = Scale(hi, k) };
+                var bq = cps.Element("box-rotation")?.Element("rotation")?.Element("quaternion");
+                double[]? boxQ = bq == null ? null : [D(bq, "a"), D(bq, "b"), D(bq, "c"), D(bq, "d")];
+                if (lo != null && hi != null)
+                {
+                    var (bmin, bmax, rot) = TurnedBox.FromNavisworks(Scale(lo, k), Scale(hi, k), boxQ);
+                    v.Section = new ReviewSection { Mode = "box", BoxMin = bmin, BoxMax = bmax, BoxRotation = rot };
+                }
             }
             else
             {
@@ -634,7 +648,7 @@ public static class NavisXml
                 "rlarrow" => Line("arrow"),
                 "rlellipse" => Line("ellipse"),
                 "rlcloud" => r.Element("points")?.Elements("pos2f").SelectMany(p => new[] { D(p, "x"), D(p, "y") }).ToArray() is { Length: >= 4 } pts
-                    ? new ReviewRedline { Kind = "cloud", Points = Scale(pts, rk), Color = colour, Thickness = thick } : null,
+                    ? new ReviewRedline { Kind = "cloud", Points = Clouds.IsBox(pts) ? Clouds.Arcs(Scale(pts, rk)) : Scale(pts, rk), Color = colour, Thickness = thick } : null,
                 "rltext" => P2(r.Element("pos")) is { } tp
                     ? new ReviewRedline { Kind = "text", Points = Scale(tp, rk), Text = (string?)r.Element("text") ?? "", Color = colour, Thickness = thick } : null,
                 "rltag" => P2(r.Element("pos2")) is { } tag

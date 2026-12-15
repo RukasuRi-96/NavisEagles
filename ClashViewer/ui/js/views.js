@@ -89,7 +89,33 @@ export class ViewsScreen {
       if (data.warning) this.toast(data.warning, 6000);
       $('viewsEmpty').hidden = data.count > 0;
       this.renderTree();
-      if (this.order.length) await this.open(this.order[0], false);
+      const r = this.pendingRestore;
+      this.pendingRestore = null;
+      if (r && this.order.includes(r.id)) await this.restoreNow(r);
+      else if (this.order.length) await this.open(this.order[0], false);
+    } else if (this.pendingRestore) {
+      const r = this.pendingRestore;
+      this.pendingRestore = null;
+      if (this.order.includes(r.id)) await this.restoreNow(r);
+    }
+  }
+
+  /** The viewpoint shown, and the camera when it was moved (for a progress file). */
+  state() {
+    if (!this.current) return null;
+    return { id: this.current.id, camera: this.moved && this.viewer ? this.viewer.cameraState() : null };
+  }
+
+  /** Show this viewpoint (and camera) from a progress file, now or when the screen is first shown. */
+  restore(r) { this.pendingRestore = r && r.id != null ? r : null; }
+
+  async restoreNow(r) {
+    await this.open(r.id);
+    if (r.camera) {
+      this.viewer.restoreCamera(r.camera);
+      this.moved = true;
+      this.drawOverlay();
+      this.loader.load({ quick: false });
     }
   }
 

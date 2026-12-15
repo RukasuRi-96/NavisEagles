@@ -5,7 +5,7 @@ using NavisEagles.Nwd.Api;
 using NavisEagles.Nwd.Model;
 using NavisEagles.Nwd.Reports;
 
-// clashview: command-line companion of the Clash Viewer.
+// clashview: command-line companion of the Eagles Clash Viewer.
 //   clashview info   <file.nwd>
 //   clashview export <file.nwd> [--xlsx out.xlsx] [--csv out.csv] [--bcf out.bcfzip] [--html out.html]
 //   clashview props  <file.nwd> <node> ...
@@ -129,7 +129,7 @@ int Serve(string file)
     var listener = new HttpListener();
     listener.Prefixes.Add($"http://127.0.0.1:{port}/");
     listener.Start();
-    Console.WriteLine($"Clash Viewer preview at http://127.0.0.1:{port}/  (Ctrl+C to stop)");
+    Console.WriteLine($"Eagles Clash Viewer preview at http://127.0.0.1:{port}/  (Ctrl+C to stop)");
     while (true)
     {
         var ctx = listener.GetContext();

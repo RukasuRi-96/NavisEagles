@@ -92,12 +92,13 @@ public sealed class Fragments
             if (a == 1) o = objs[r.U32()];
             else o = ReadNew(a, r.U32(), start, i);
             if (o is not FragObj fo) throw new InvalidDataException($"Fragment {i} is not a fragment at 0x{start:x}.");
-            Node[i] = fo.Node; Geometry[i] = fo.Geo; Primitive[i] = fo.Prim; Xform[i] = fo.Xf;
+            Node[i] = fo.Node; Geometry[i] = fo.Geo; Primitive[i] = fo.Prim; Xform[i] = Intern(fo.Xf);
             Color[i] = fo.Color; Transparency[i] = fo.Transparency;
             Array.Copy(fo.LocalBox, 0, LocalBox, 6 * i, 6);
             WorldBox(fo.Xf, fo.LocalBox, Box.AsSpan(6 * i, 6));
         }
         objs.Clear();
+        shared.Clear();
 
         // group fragments by node
         byNodeStart = new int[nodeCount + 1];
@@ -109,6 +110,22 @@ public sealed class Fragments
     }
 
     sealed record FragObj(int Node, int Geo, byte Prim, Transform Xf, int Color, float Transparency, float[] LocalBox);
+
+    // Many fragments store their own copy of the same placement (copies of a family at one spot, items
+    // with no rotation); keeping one object per distinct placement saves memory on large models.
+    readonly record struct XfKey(double M0, double M1, double M2, double M3, double M4, double M5,
+        double M6, double M7, double M8, double T0, double T1, double T2);
+    readonly Dictionary<XfKey, Transform> shared = new();
+
+    Transform Intern(Transform t)
+    {
+        if (ReferenceEquals(t, Transform.Identity)) return t;
+        var m = t.M; var v = t.T;
+        var k = new XfKey(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], v[0], v[1], v[2]);
+        if (shared.TryGetValue(k, out var s)) return s;
+        shared[k] = t;
+        return t;
+    }
 
     object? Ptr()
     {

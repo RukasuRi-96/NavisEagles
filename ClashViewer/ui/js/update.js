@@ -51,7 +51,7 @@ export class UpdateDialog {
       else if (b.dataset.act === 'download') this.post('download');
       else if (b.dataset.act === 'apply') this.apply();
     });
-    onHostMessage((msg) => { if (msg?.type === 'updated') this.toast(`Clash Viewer was updated to version ${msg.version}.`, 6000); });
+    onHostMessage((msg) => { if (msg?.type === 'updated') this.toast(`Eagles Clash Viewer was updated to version ${msg.version}.`, 6000); });
   }
 
   /** At start: check once in the background and mark the button if there is something new. */
@@ -73,7 +73,7 @@ export class UpdateDialog {
     this.status = s;
     const ready = s.state === 'available' || s.state === 'ready' || s.state === 'downloading';
     $('updateDot').hidden = !ready;
-    $('btnUpdate').title = ready && s.releases.length ? `Version ${s.releases[0].version} is available` : `Clash Viewer ${s.current || ''}: check for a newer version`;
+    $('btnUpdate').title = ready && s.releases.length ? `Version ${s.releases[0].version} is available` : `Eagles Clash Viewer ${s.current || ''}: check for a newer version`;
   }
 
   async open() {
@@ -103,7 +103,7 @@ export class UpdateDialog {
   async apply() {
     try {
       const r = await postJson('/api/update/apply', {});
-      if (r.restarting) $('updateBody').innerHTML = '<p>Installing the update. Clash Viewer will close and open again in a few seconds.</p>';
+      if (r.restarting) $('updateBody').innerHTML = '<p>Installing the update. Eagles Clash Viewer will close and open again in a few seconds.</p>';
     } catch (e) {
       this.toast(e.message, 6000);
     }
@@ -121,7 +121,7 @@ export class UpdateDialog {
       case 'uptodate':
         html = (s.newestPublished
           ? `<p>${cur} It is the latest version.</p>`
-          : `<p>${cur}</p><p>No version of Clash Viewer has been published on the project's GitHub releases page yet, so there is nothing to update to. Once a version is published there, it appears here with its list of changes.</p>`)
+          : `<p>${cur}</p><p>No version of Eagles Clash Viewer has been published on the project's GitHub releases page yet, so there is nothing to update to. Once a version is published there, it appears here with its list of changes.</p>`)
           + '<div class="dlg-actions"><button class="btn" data-act="check">Check again</button></div>';
         break;
       case 'available':
@@ -133,7 +133,7 @@ export class UpdateDialog {
         break;
       case 'ready':
         html = `<p>Version <b>${esc(latest?.version || '')}</b> is downloaded and checked.</p>
-          ${s.canApply ? '<p class="muted">Clash Viewer will close, update itself and open again, with the same file.</p>' : '<p class="muted">Restart the desktop app to install it.</p>'}
+          ${s.canApply ? '<p class="muted">Eagles Clash Viewer will close, update itself and open again, with the same file.</p>' : '<p class="muted">Restart the desktop app to install it.</p>'}
           <div class="notes">${notes}</div>
           <div class="dlg-actions">${s.canApply ? '<button class="btn primary" data-act="apply">Restart and update</button>' : ''}</div>`;
         break;

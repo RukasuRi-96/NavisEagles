@@ -63,6 +63,12 @@ public sealed class Hierarchy
     public IReadOnlyList<PropertyCategory> InlineCategories(int i) => inline.TryGetValue(source[i], out var l) ? l : [];
     readonly Dictionary<int, List<PropertyCategory>> inline = new();
 
+    /// <summary>The objects at the top of the tree.</summary>
+    public IEnumerable<int> Roots()
+    {
+        for (int c = 0; c < Count; c = subtreeEnd[c]) yield return c;
+    }
+
     public IEnumerable<int> Children(int i)
     {
         int end = subtreeEnd[i];

@@ -1,8 +1,41 @@
-# Changes to Clash Viewer
+# Changes to Eagles Clash Viewer
 
 Each section below is shown in the program's **Update** window, so keep it short and written for engineers.
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
+
+## 0.9.0
+
+### Now called Eagles Clash Viewer
+- A new name and icon: the eagle holding the clash icon. The program file and folder keep their names, so **Update** works as before.
+
+### Save your progress
+- **Progress › Save progress** (Ctrl+S) saves a small file (.ecv, usually a few kilobytes) with the NWD, the screen, the test and clash shown, the filters, the camera, the section, the selection, and your review viewpoints with their comments and markups.
+- **Progress › Open progress** (or drop the file on the window) opens its NWD and carries on where it was saved, on this computer or a colleague's. If the NWD has moved, it asks where it is now.
+
+### Review: select objects and the selection tree
+- **⬚ Select**: click an object to see its properties (with its Element ID, to copy) in a panel over the view; Ctrl+click adds more. Drag still turns the view. Esc clears the selection, then goes back to moving around.
+- **Selection tree** under the review viewpoints (click its heading to show or hide it): the model files, levels, categories, families, types and elements, as in Navisworks. Select in the tree (Ctrl+click adds, Shift+click a range), and **Hide**, make **See-through**, **Unhide**, **Hide others**, **See-through others** or **Show all**.
+
+### Section tools
+- The section box has **arrows** on its faces to drag, or the dots as before (*Handles: Arrows / Dots*), also in the clash view's *Adjust box*.
+- **Align to surface** for the box: click a surface and the box turns to lie on it, as a plane does. *Square to model* turns it back. Exported to Navisworks with the turn (not yet checked in Navisworks).
+- **⌖ Bring here** puts the plane's arrow in the middle of the view when it is out of sight.
+- **–** makes the section panel small; the arrows stay in the view to drag.
+
+### Moving around
+- **Undo a move of the view**: Ctrl+Z (or ⤺ at the bottom left) goes back to the previous view, Ctrl+Y forward. In Review, Ctrl+Z undoes markups and moves in the order they were made.
+- **Shift + middle-drag** turns the view; middle-drag alone moves it sideways.
+
+### Review
+- **Rename** a review viewpoint: double-click it in the list, or press F2.
+- **💬 Comment** opens the clash or viewpoint in Review to look around first; it is kept once you save it or add a markup or comment.
+- **Clouds** are exported as the arcs Navisworks draws. Before, Navisworks showed only one arc of each cloud. Clouds drawn in 0.8 are changed when the review is opened.
+
+### Faster and smaller
+- Turning or moving the view now sends only the shapes the view does not have yet, instead of the whole view again. Large models update faster after each move.
+- Less memory: on the largest test file, the part of the program that reads the NWD used about 1.1 GB after moving around in Review, against about 1.9 GB before.
+- Fixed: the newer file's view in **Compare** could stay empty with an error.
 
 ## 0.8.1
 

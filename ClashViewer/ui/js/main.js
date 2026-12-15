@@ -4,6 +4,8 @@ import { ViewLoader, sceneStatus } from './loader.js';
 import { ViewsScreen } from './views.js';
 import { ReviewScreen } from './review.js';
 import { UpdateDialog } from './update.js';
+import { propsHtml } from './props.js';
+import * as progress from './session.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
 // what became of a clash in the newer file (Compare)
@@ -198,6 +200,8 @@ function setScreen(name) {
     if ((was === 'compare') !== (name === 'compare') && state.results.length) { renderFilters(); renderTable(); }
     if (isMulti()) showMulti();
     else if (state.viewMode === 'navis' && state.current) showNavisworksView();
+    // the clash was picked while another screen showed (a progress file opened there)
+    else if (state.current && state.sceneOf !== state.current) showClashScene();
     else syncAfter();
   }
   renderLabels();
@@ -242,7 +246,7 @@ async function pollStatus() {
       $('errorText').textContent = st.error;
       return;
     }
-    if (st.state === 'ready') { await loadDoc(); return; }
+    if (st.state === 'ready') { await loadDoc(); await applyPendingProgress(); return; }
     show('empty');
     showRecent();
     $('fileInfo').innerHTML = '';
@@ -290,7 +294,7 @@ async function loadDoc() {
   // what could not be read stays one click away after the message has gone
   $('fileInfo').querySelector('.file-warn')?.addEventListener('click', () => toast(doc.warnings.join(' '), 15000));
   $('viewCount').textContent = doc.views;
-  document.title = `${doc.name} - Clash Viewer`;
+  document.title = `${doc.name} - Eagles Clash Viewer`;
   if (!doc.tests.length && doc.views) state.screen = 'views';
   show('workspace');
   if (!viewer) initViewer();
@@ -877,9 +881,9 @@ async function commentOnClash() {
     toast('Choose a clash first.');
     return;
   }
-  await review.addView({ name, source, camera: reviewCamera(viewer), section });
+  await review.showDraft({ name, source, camera: reviewCamera(viewer), section });
   setScreen('review');
-  toast('Draw markups with the tools above the view, and write comments on the right.', 5000);
+  toast('Look around if you like, then save the view, draw a markup or write a comment to keep it.', 5000);
 }
 
 /** Comment on a viewpoint of the NWD: copy it, with its section and markups, into Review. */
@@ -887,7 +891,7 @@ async function commentOnViewpoint() {
   const v = views.current;
   if (!v) { toast('Choose a viewpoint first.'); return; }
   const moved = views.moved;
-  await review.addView({
+  await review.showDraft({
     name: v.name,
     folder: (v.folders || []).join(' / '),
     source: `the viewpoint "${v.name}" of the NWD`,
@@ -897,6 +901,7 @@ async function commentOnViewpoint() {
     redlines: moved ? [] : v.redlines.map((r) => ({ kind: r.kind, points: r.points.slice(), text: r.text, color: r.color, thickness: r.thickness })),
   });
   setScreen('review');
+  toast('Look around if you like, then save the view, draw a markup or write a comment to keep it.', 5000);
 }
 
 /** A box around one clash: its two items and its point, this far (metres) around them. */
@@ -993,11 +998,14 @@ async function showClashScene() {
     if (token !== showClashScene.token || state.current !== d || state.viewMode !== 'clash') return;
     const scene = parseScene(buf);
     viewer.clear();
+    newSubject(`clash:${d.summary.id}`);
     viewer.setScene(scene);
     state.markerRadius = markerSize();
     viewer.marker(d.point, state.markerRadius);
     viewer.setCamera(clashCameras(viewer, d).focus);
     viewer.setSections([], state.box);
+    state.sceneOf = d;
+    takePendingCamera();
     syncAfter();
     if (!scene.batches.some((b) => b.role !== 0)) { $('viewerMsg').textContent = 'The geometry of these two items could not be found in the file.'; $('viewerMsg').hidden = false; }
   } catch (e) {
@@ -1007,6 +1015,23 @@ async function showClashScene() {
   }
 }
 showClashScene.token = 0;
+
+/** A camera from a progress file, waiting for its clash (or clashes) to show. */
+function takePendingCamera() {
+  const p = state.pendingCamera;
+  if (!p) return;
+  const subject = isMulti() ? `multi:${state.picked.join(',')}` : `clash:${state.current?.summary.id}`;
+  if (p.subject !== subject) return;
+  state.pendingCamera = null;
+  viewer.restoreCamera(p.camera);
+}
+
+/** The clash view shows something else now: views kept for going back belonged to the last one. */
+function newSubject(key) {
+  if (viewer.historySubject === key) return;
+  viewer.historySubject = key;
+  viewer.resetHistory();
+}
 
 function markerSize() {
   const box = viewer.itemsBox();
@@ -1023,6 +1048,7 @@ async function showNavisworksView() {
   if (!state.doc.hasGeometry) { noGeometry(); return; }
   navLoader.stop();
   viewer.clear();
+  newSubject(`clash:${d.summary.id}`);
   const cams = clashCameras(viewer, d);
   const cam = cams.saved || { ...cams.focus, fov: Math.PI / 3 };
   viewer.setCamera(cam);
@@ -1035,6 +1061,7 @@ async function showNavisworksView() {
   state.pivotSet = !!box;
   if (box) withoutReload(() => viewer.fitModelBox(box));
   if (!cams.saved) toast('This clash has no saved Navisworks viewpoint; showing it from the side.');
+  withoutReload(takePendingCamera);
   syncAfter();
   await navLoader.start();
 }
@@ -1112,7 +1139,7 @@ function pickClashes(ids, { focus = null, label = '' } = {}) {
   updateModeButtons();
   applyViewOptions();
   resetBox();
-  if (onClashScreen()) showMulti();
+  if (onClashScreen()) return showMulti();
 }
 
 function pickAllShown() {
@@ -1184,11 +1211,13 @@ async function showMulti() {
   if (!state.doc.hasGeometry) { noGeometry(); return; }
   navLoader.stop();
   viewer.clear();
+  newSubject(`multi:${state.picked.join(',')}`);
   const rows = pickedRows();
   viewer.setCamera(viewer.overviewCamera(rows.map((r) => r.point)));
   viewer.setSections([], state.box);
   viewer.setMarkers(rows.map((r) => ({ point: r.point, color: markerColor(r) })), state.picked.indexOf(state.selectedId));
   state.pivotSet = true;   // orbit around the middle of the clashes
+  withoutReload(takePendingCamera);
   syncAfter();
   await navLoader.start();
 }
@@ -1407,21 +1436,6 @@ function renderDetailsNow() {
   if (d && state.current === d) renderDetails(d);
 }
 
-const FIRST_CATEGORIES = ['Element', 'Element ID', 'Element Properties', 'Level', 'Base Constraint', 'Reference Level', 'Type', 'Category', 'Entity Handle', 'Item', 'Document'];
-
-function propsHtml(cats, filter) {
-  const f = filter.trim().toLowerCase();
-  const open = new Set(['Element', 'Element ID', 'Item', 'Entity Handle']);
-  const rank = (c) => { const i = FIRST_CATEGORIES.indexOf(c.name); return i < 0 ? 99 : i; };
-  cats = cats.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i).map((x) => x.c);
-  return cats.map((c) => {
-    const props = c.properties.filter(([k, v]) => !f || k.toLowerCase().includes(f) || String(v).toLowerCase().includes(f) || c.name.toLowerCase().includes(f));
-    if (!props.length) return '';
-    return `<details class="cat"${f || open.has(c.name) ? ' open' : ''}><summary>${esc(c.name)}</summary><table>${props.map(([k, v]) =>
-      `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></details>`;
-  }).join('') || '<p class="muted pad">No properties.</p>';
-}
-
 function move(delta) {
   if (isMulti()) {
     const i = state.picked.indexOf(state.selectedId);
@@ -1443,11 +1457,13 @@ function ensureAfterViewer() {
   if (afterViewer) return;
   afterViewer = new Viewer3D($('canvasAfter'));
   afterViewer.noFly = true;   // flying moves the clash report's view, and this one follows
+  afterViewer.historyBar.hidden = true;   // so does going back to an earlier view
   afterLoader = new ViewLoader(afterViewer, 'after', afterRequest, '/api/compare/scene');
   afterLoader.onScene = (scene) => {
     $('afterStatus').textContent = sceneStatus(scene.info);
     $('afterMsg').hidden = true;
-    if (!isMulti() && state.current && !scene.batches.some((b) => b.role !== 0) && afterMissing()) {
+    // the clash items (role 1 and 2) among the objects drawn
+    if (!isMulti() && state.current && !scene.objects.role.some((r) => r !== 0) && afterMissing()) {
       $('afterMsg').textContent = afterMissing();
       $('afterMsg').hidden = false;
     }
@@ -1902,6 +1918,130 @@ function bindMenu(menuId, onOpen) {
   list.addEventListener('click', (e) => e.stopPropagation());
 }
 
+// ---------- progress files ----------
+
+const samePath = (a, b) => !!a && !!b && a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();
+
+/** Everything needed to come back to what is shown now (see session.js). */
+function captureProgress() {
+  const doc = state.doc;
+  const test = state.testIndex >= 0 ? doc.tests[state.testIndex] : null;
+  const cur = state.selectedId != null ? state.byId.get(state.selectedId) : null;
+  const shown = state.current || isMulti();
+  return {
+    saved: new Date().toISOString(),
+    nwd: { path: doc.file, name: doc.name },
+    screen: state.screen,
+    clashes: {
+      test: state.testIndex, testName: test?.name || null, folder: state.folder,
+      clash: state.selectedId, clashName: cur?.name || null,
+      picked: isMulti() ? state.picked : null, pickLabel: isMulti() ? state.pickLabel : '',
+      statusOn: [...state.statusOn], filters: state.filters, search: state.search,
+      groupBy: state.groupBy, sort: state.sort, foldAll: state.foldAll, flipped: [...state.flipped], groupsFirst: state.groupsFirst,
+      viewMode: state.viewMode, ghost: state.ghost,
+      camera: viewer && shown && viewer.hasOrigin ? viewer.cameraState() : null,
+      box: state.box,
+    },
+    compare: compareState() !== 'none' && state.compare.status?.file ? { after: state.compare.status.file } : null,
+    views: views.state(),
+    review: review.state(),
+    reviewViews: review.views,
+  };
+}
+
+async function saveProgress() {
+  if (!state.doc) { toast('Open an NWD first.'); return; }
+  review.flush();
+  const blob = await progress.encode(captureProgress());
+  progress.save(blob, progress.fileName(state.doc.name));
+  if (!api.inHost) toast(`Progress saved (${Math.max(1, Math.round(blob.size / 1024))} KB).`);
+}
+
+/** Open a progress file: its NWD (unless open already), then what was shown. */
+async function openProgress(file) {
+  let s;
+  try { s = await progress.decode(file); } catch (e) { toast(e.message, 6000); return; }
+  if (state.doc && samePath(state.doc.file, s.nwd?.path)) { await applyProgress(s); return; }
+  if (!s.nwd?.path) { toast('This progress file does not say which NWD it is for.', 6000); return; }
+  let exists = false;
+  try { exists = (await api.postJson('/api/exists', { path: s.nwd.path })).exists; } catch { /* asked below */ }
+  state.pendingProgress = s;
+  try {
+    if (exists) {
+      await api.openPath(s.nwd.path);
+    } else {
+      toast(`${s.nwd.name} is no longer at ${s.nwd.path}. Choose where it is now.`, 9000);
+      await api.chooseFile();
+    }
+    if (!api.inHost) await pollStatus();
+  } catch (e) {
+    state.pendingProgress = null;
+    toast(e.message, 6000);
+  }
+}
+
+/** A progress file was waiting for its NWD to open. */
+async function applyPendingProgress() {
+  const s = state.pendingProgress;
+  state.pendingProgress = null;
+  if (!s) return;
+  if (s.nwd?.name && state.doc.name.toLowerCase() !== s.nwd.name.toLowerCase()
+    && !window.confirm(`The progress file was saved with ${s.nwd.name}, but ${state.doc.name} is open. Use it with this file anyway?`)) return;
+  await applyProgress(s);
+}
+
+async function applyProgress(s) {
+  const c = s.clashes || {};
+  const doc = state.doc;
+  try {
+    const merged = await review.mergeViews(s.reviewViews);
+    // the list
+    if (Array.isArray(c.statusOn)) state.statusOn = new Set(c.statusOn.filter((x) => STATUSES.includes(x)));
+    if (c.filters) state.filters = { assigned: '', file: '', level: '', priority: '', ...c.filters };
+    state.search = c.search || '';
+    $('resultFilter').value = state.search;
+    if (c.groupBy) { state.groupBy = c.groupBy; store.set('groupBy', c.groupBy); }
+    if (c.sort) state.sort = c.sort;
+    if (typeof c.foldAll === 'boolean') { state.foldAll = c.foldAll; store.set('foldAll', c.foldAll); }
+    if (typeof c.groupsFirst === 'boolean') { state.groupsFirst = c.groupsFirst; $('groupsFirst').checked = c.groupsFirst; store.set('groupsFirst', c.groupsFirst); }
+    if (c.ghost) state.ghost = { ...state.ghost, ...c.ghost };
+    if (c.viewMode === 'clash' || c.viewMode === 'navis') { state.viewMode = c.viewMode; store.set('viewMode', c.viewMode); updateModeButtons(); }
+    // the screen first, so the clash shows in its own view
+    views.restore(s.views);
+    if (s.review) review.restore(s.review);
+    // (shown again even when it is already: Viewpoints and Review take up what was kept as they show)
+    setScreen(['clashes', 'views', 'compare', 'review'].includes(s.screen) ? s.screen : 'clashes');
+    if (doc.tests.length) {
+      // the test by name (the NWD may have been saved again since), else by its place
+      let ti = c.test;
+      if (c.testName && doc.tests[ti]?.name !== c.testName) { const k = doc.tests.findIndex((t) => t.name === c.testName); if (k >= 0) ti = k; }
+      if (ti === FOLDER && Array.isArray(c.folder)) state.folder = c.folder;
+      if (!(ti === ALL || (ti === FOLDER && state.folder) || (ti >= 0 && ti < doc.tests.length))) ti = state.testIndex;
+      await selectTest(ti);
+      state.flipped = new Set(Array.isArray(c.flipped) ? c.flipped : []);
+      renderTable();
+      const find = (id, name) => (state.byId.get(id)?.name === name || !name ? (state.byId.has(id) ? id : null) : state.results.find((r) => r.name === name)?.id ?? null);
+      // the camera as it was moved, taken up as the clash shows (now, or on Clashes later); then its section box
+      const picked = Array.isArray(c.picked) ? [...new Set(c.picked)].filter((id) => state.byId.has(id)) : [];
+      const id = picked.length > 1 ? null : find(c.clash, c.clashName);
+      state.pendingCamera = c.camera ? { subject: picked.length > 1 ? `multi:${picked.join(',')}` : `clash:${id}`, camera: c.camera } : null;
+      if (picked.length > 1) await pickClashes(picked, { focus: c.clash, label: c.pickLabel || '' });
+      else if (id != null) await selectResult(id, true);
+      if (c.box) setBox(c.box, { reload: onClashScreen() });
+      applyViewOptions();
+    }
+    if (s.compare?.after && !(state.compare.status?.file && samePath(state.compare.status.file, s.compare.after))) {
+      try {
+        if ((await api.postJson('/api/exists', { path: s.compare.after })).exists) { await api.openAfterPath(s.compare.after); if (!api.inHost) pollCompare(); }
+      } catch { /* the newer file is opened by hand */ }
+    }
+    const extra = merged.added || merged.replaced ? ` with ${merged.added + merged.replaced} review viewpoint${merged.added + merged.replaced === 1 ? '' : 's'} added or updated` : '';
+    toast(`Carried on from the progress saved ${date(s.saved) || ''}${extra}.`, 5000);
+  } catch (e) {
+    toast(`The progress file could not be applied in full: ${e.message}`, 6000);
+  }
+}
+
 // ---------- wiring ----------
 
 function bind() {
@@ -2042,16 +2182,26 @@ function bind() {
     if (b) runExport(b.dataset.export);
   });
   document.addEventListener('click', closeMenus);
+  bindMenu('progressMenu', () => { $('btnSaveProgress').disabled = !state.doc; });
+  $('btnSaveProgress').onclick = () => { closeMenus(); saveProgress().catch((e) => toast(e.message, 6000)); };
+  $('btnOpenProgress').onclick = () => { closeMenus(); $('progressFile').click(); };
+  $('progressFile').onchange = (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) openProgress(f);
+  };
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest('input:not([type=checkbox]), select, textarea');
     if (e.key === 'F11') { e.preventDefault(); if (state.doc) toggleFull(); return; }
     if (e.key === 'Escape' && document.querySelector('.menu-list:not([hidden])')) { closeMenus(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('btnOpen').click(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveProgress().catch((err) => toast(err.message, 6000)); return; }
     if (e.key === 'F1') { e.preventDefault(); $('helpDialog').showModal(); return; }
     if (typing || !state.doc || document.querySelector('dialog[open]')) return;
     if (state.screen === 'review') {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); review.undo(); return; }
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); review.redo(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (review.key(e)) return;
       if (e.key === 'Escape' && document.body.classList.contains('full-view')) toggleFull(false);
@@ -2113,6 +2263,8 @@ function bind() {
     endDrag();
     const files = e.dataTransfer?.files;
     if (!files?.length) return;
+    const ecv = [...files].find((f) => f.name.toLowerCase().endsWith(progress.EXTENSION));
+    if (ecv) { openProgress(ecv); return; }
     if (after) {
       if (!api.sendDroppedAfter(files)) toast('Use Choose newer NWD to choose the file.');
       return;
@@ -2134,6 +2286,10 @@ function bind() {
     split.onpointerup = () => { split.onpointermove = null; };
   };
 
+  // arrows or dots on the faces of the section box, here and in Review
+  const syncHandles = () => { for (const b of document.querySelectorAll('[data-handles]')) b.setAttribute('aria-pressed', String(b.dataset.handles === Viewer3D.handleStyle)); };
+  for (const b of document.querySelectorAll('#boxPanel [data-handles]')) b.onclick = () => { Viewer3D.handleStyle = b.dataset.handles; syncHandles(); };
+  syncHandles();
   $('btnToReview').onclick = () => commentOnClash().catch((e) => toast(e.message, 5000));
   $('btnViewToReview').onclick = () => commentOnViewpoint().catch((e) => toast(e.message, 5000));
   for (const b of document.querySelectorAll('[data-full]')) b.onclick = () => toggleFull();

@@ -79,7 +79,8 @@ public sealed partial class ViewerApi : IDisposable
         lock (gate)
         {
             gen = ++generation;
-            doc?.Dispose();
+            // closed a little later: requests still being answered from it (a view, a scene) finish first
+            if (doc is { } old) _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
             doc = null;
             byId = new();
             state = "loading"; stage = "Opening"; fraction = 0; error = ""; file = path;
@@ -132,6 +133,11 @@ public sealed partial class ViewerApi : IDisposable
             if (seg[1] == "update") return Update(method, seg.Length > 2 ? seg[2] : "");
             if (seg[1] == "compare") return Compare(method, seg, body);
             if (seg[1] == "review") return Review(method, seg, body);
+            if (seg[1] == "exists" && method == "POST")   // is the NWD of a progress file still where it was saved?
+            {
+                var req = JsonSerializer.Deserialize<OpenRequest>(body ?? [], JsonOptions);
+                return ApiResponse.Json(new { exists = req?.Path is { Length: > 0 } p && File.Exists(p) });
+            }
             if (seg[1] == "open" && method == "POST")
             {
                 var req = JsonSerializer.Deserialize<OpenRequest>(body ?? [], JsonOptions);
@@ -167,6 +173,13 @@ public sealed partial class ViewerApi : IDisposable
                     break;
                 case "nodes" when seg.Length == 4 && seg[3] == "properties" && int.TryParse(seg[2], out int node):
                     return ApiResponse.Json(Properties(d, node));
+                case "nodes" when seg.Length == 3 && int.TryParse(seg[2], out int one):
+                    return one >= 0 && one < d.Tree.Count ? ApiResponse.Json(NodeDetail(d, one)) : ApiResponse.Error(404, "No such object.");
+                case "tree" when seg.Length == 2:
+                    return ApiResponse.Json(TreeBranch(d, int.TryParse(query["parent"], out int par) ? par : -1, int.TryParse(query["offset"], out int off) ? off : 0));
+                case "fragments" when seg.Length == 3 && int.TryParse(seg[2], out int frag):
+                    if (d.Fragments is not { } frs || frag < 0 || frag >= frs.Count) return ApiResponse.Error(404, "No such object.");
+                    return ApiResponse.Json(NodeDetail(d, ObjectOf(d, frs.Node[frag])));
                 case "export" when seg.Length == 3:
                     return Export(d, seg[2], method == "POST" ? JsonSerializer.Deserialize<ExportRequest>(body ?? [], JsonOptions) : null);
             }
@@ -204,6 +217,13 @@ public sealed partial class ViewerApi : IDisposable
         public int Budget { get; init; } = 1_500_000;
         public double MinSize { get; init; } = 0.003;
         public double[]? Origin { get; init; }
+        /// <summary>3: answer in the "NWS3" layout of <see cref="ViewStreamBuilder"/>, sending only the shapes not in <see cref="Have"/>.</summary>
+        public int Format { get; init; }
+        /// <summary>The shapes the view already holds: a bit set (bit i: shape i), base64-encoded.</summary>
+        public string? Have { get; init; }
+        /// <summary>Selection tree nodes hidden, or drawn see-through, with everything under them.</summary>
+        public VisibilityStep[]? Visibility { get; init; }
+        public int[]? SelectNodes { get; init; }
     }
 
     ApiResponse Scene(NwdDocument d, SceneRequest q)
@@ -235,14 +255,24 @@ public sealed partial class ViewerApi : IDisposable
         }
         try
         {
-            var bytes = ViewSceneBuilder.Build(d, new ViewRequest
+            var view = new ViewRequest
             {
                 Position = q.Position!, Direction = q.Direction!, Up = q.Up!, Orthographic = q.Orthographic,
                 Fov = q.Fov, Height = q.Height, Aspect = q.Aspect, Planes = q.Planes, BoxMin = q.BoxMin, BoxMax = q.BoxMax,
                 AroundMin = q.AroundMin, AroundMax = q.AroundMax, ItemsOnly = q.ItemsOnly,
-                Item1 = i1, Item2 = i2, Budget = Math.Clamp(q.Budget, 10_000, 6_000_000), MinSize = Math.Clamp(q.MinSize, 0, 0.5),
+                Item1 = i1, Item2 = i2, Budget = Math.Clamp(q.Budget, 10_000, 9_000_000), MinSize = Math.Clamp(q.MinSize, 0, 0.5),
                 Origin = q.Origin, FrameScale = frameScale, FrameOffset = frameOffset, Hidden = hidden,
-            }, cts.Token, out _);
+                Visibility = q.Visibility, SelectNodes = q.SelectNodes,
+            };
+            byte[] bytes;
+            if (q.Format == 3)
+            {
+                byte[] have = [];
+                try { if (!string.IsNullOrEmpty(q.Have)) have = Convert.FromBase64String(q.Have); }
+                catch (FormatException) { return ApiResponse.Error(400, "Have is not base64."); }
+                bytes = ViewStreamBuilder.Build(d, view, have, cts.Token, out _);
+            }
+            else bytes = ViewSceneBuilder.Build(d, view, cts.Token, out _);
             return new ApiResponse(200, "application/octet-stream", bytes);
         }
         catch (OperationCanceledException)
@@ -433,6 +463,80 @@ public sealed partial class ViewerApi : IDisposable
             item1 = Item(r.Item1),
             item2 = Item(r.Item2),
         });
+    }
+
+    /// <summary>
+    /// The object a click on a shape selects: the Revit element it belongs to (the nearest node above it with an
+    /// Element ID), else, as Navisworks' "First Object", the geometry's parent unless that is a model file or a layer.
+    /// </summary>
+    internal static int ObjectOf(NwdDocument d, int node)
+    {
+        var t = d.Tree;
+        if (node < 0 || node >= t.Count) return node;
+        int k = 0;
+        for (int a = node; a >= 0 && k < 8 && !t.IsPartition(a); a = t.Parent(a), k++)
+        {
+            try
+            {
+                if (d.PropertiesOf(a).Any(c => c.Name == "Element ID" || c.Name == "Element" && c.Properties.Any(p => p.Name == "Id")))
+                    return a;
+            }
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException)
+            {
+                break;
+            }
+        }
+        if (!t.IsGeometry(node)) return node;
+        int p = t.Parent(node);
+        if (p < 0 || t.IsPartition(p) || t.ClassName(p).Equals("Layer", StringComparison.OrdinalIgnoreCase)) return node;
+        return p;
+    }
+
+    /// <summary>An object of the selection tree: what it is, where it is in the tree, and its properties.</summary>
+    internal static object NodeDetail(NwdDocument d, int node)
+    {
+        var i = d.Item(node);
+        return new
+        {
+            summary = ItemSummary(i),
+            path = d.Tree.PathTo(node).Select(n => new { node = n, name = TreeName(d, n) }),
+            uniqueId = i.UniqueId,
+            workset = i.Workset,
+            handle = i.Handle,
+            properties = Properties(d, node),
+        };
+    }
+
+    static string TreeName(NwdDocument d, int n)
+    {
+        var name = d.Tree.Name(n);
+        return name.Length > 0 ? name : d.Tree.ClassName(n);
+    }
+
+    const int BranchPage = 1000;
+
+    /// <summary>One branch of the selection tree (parent -1: the top), a page at a time.</summary>
+    internal static object TreeBranch(NwdDocument d, int parent, int offset)
+    {
+        var t = d.Tree;
+        IEnumerable<int> kids = parent < 0 ? t.Roots() : parent < t.Count ? t.Children(parent) : [];
+        var all = kids.ToList();
+        offset = Math.Clamp(offset, 0, all.Count);
+        return new
+        {
+            parent,
+            total = all.Count,
+            offset,
+            items = all.Skip(offset).Take(BranchPage).Select(n => new
+            {
+                node = n,
+                name = TreeName(d, n),
+                type = t.ClassName(n),
+                kids = t.SubtreeEnd(n) > n + 1,
+                geometry = t.IsGeometry(n),
+                file = t.IsPartition(n),
+            }),
+        };
     }
 
     internal static object Properties(NwdDocument d, int node)

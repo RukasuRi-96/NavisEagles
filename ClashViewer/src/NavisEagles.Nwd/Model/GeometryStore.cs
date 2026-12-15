@@ -27,6 +27,51 @@ public sealed class GeometryStore
         offsets = new long[blobSizes.Length];
         long o = 0;
         for (int i = 0; i < blobSizes.Length; i++) { offsets[i] = o; sizes[i] = (int)blobSizes[i]; o += blobSizes[i]; }
+        triangles = new int[blobSizes.Length];
+        Array.Fill(triangles, -1);
+        centres = new float[3 * blobSizes.Length];
+    }
+
+    // What is known about each blob once decoded, kept after its mesh leaves the cache: the triangle
+    // count (-1 not decoded yet, 0 no mesh) and the middle of its box, which the 3D view's copy is centred on.
+    readonly int[] triangles;
+    readonly float[] centres;
+
+    /// <summary>Triangles of blob i (0 when it is no mesh), decoding it if it has not been decoded yet.</summary>
+    public int Triangles(int i)
+    {
+        if ((uint)i >= (uint)sizes.Length) return 0;
+        int n = Volatile.Read(ref triangles[i]);
+        if (n >= 0) return n;
+        CachedMesh(i);
+        return Math.Max(0, triangles[i]);
+    }
+
+    /// <summary>Whether blob i has been decoded (its triangle count and middle are known).</summary>
+    public bool Known(int i) => (uint)i < (uint)sizes.Length && Volatile.Read(ref triangles[i]) >= 0;
+
+    /// <summary>The middle of blob i's box (in its own coordinates), once it has been decoded.</summary>
+    public (float X, float Y, float Z) Centre(int i) => (centres[3 * i], centres[3 * i + 1], centres[3 * i + 2]);
+
+    void Learn(int i, Mesh? m)
+    {
+        if (m != null && m.Positions.Length >= 3)
+        {
+            var p = m.Positions;
+            float x0 = p[0], y0 = p[1], z0 = p[2], x1 = x0, y1 = y0, z1 = z0;
+            for (int k = 3; k + 2 < p.Length; k += 3)
+            {
+                float x = p[k], y = p[k + 1], z = p[k + 2];
+                if (x < x0) x0 = x; else if (x > x1) x1 = x;
+                if (y < y0) y0 = y; else if (y > y1) y1 = y;
+                if (z < z0) z0 = z; else if (z > z1) z1 = z;
+            }
+            // rounded to a float, so the same blob always gets the same middle
+            centres[3 * i] = (float)((x0 + (double)x1) / 2);
+            centres[3 * i + 1] = (float)((y0 + (double)y1) / 2);
+            centres[3 * i + 2] = (float)((z0 + (double)z1) / 2);
+        }
+        Volatile.Write(ref triangles[i], m == null ? 0 : m.Indices.Length / 3);
     }
 
     public int Count => sizes.Length;
@@ -45,7 +90,8 @@ public sealed class GeometryStore
     readonly Dictionary<int, (Mesh? Mesh, long Used)> cache = new();
     readonly object cacheGate = new();
     long cacheBytes, clock;
-    const long CacheLimit = 512L << 20;
+    // the 3D view keeps its own copy of what it was sent, so this only needs to cover one view's worth of new shapes
+    const long CacheLimit = 256L << 20;
     static readonly Mesh NoMesh = new() { Positions = [], Indices = [] };
 
     /// <summary>Like <see cref="Mesh"/>, keeping recently used meshes in memory. Safe to call from several threads.</summary>
@@ -60,6 +106,7 @@ public sealed class GeometryStore
             }
         }
         var m = Mesh(i) ?? NoMesh;
+        Learn(i, ReferenceEquals(m, NoMesh) ? null : m);
         lock (cacheGate)
         {
             if (cache.TryAdd(i, (m, ++clock)))

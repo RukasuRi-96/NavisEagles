@@ -1,7 +1,7 @@
 // Loads the part of the whole model that the camera sees (POST /api/scene), quickly at first and
 // then in full, and again whenever the camera stops moving.
 import { postBuffer } from './api.js';
-import { parseScene } from './viewer3d.js';
+import { shapeCache, parseStream, shapeKeys } from './stream.js';
 
 const QUICK = 250000;
 const FULL = 1600000;
@@ -21,6 +21,7 @@ export class ViewLoader {
     this.channel = channel;
     this.extra = extra;
     this.endpoint = endpoint;
+    this.cache = shapeCache(endpoint);   // shapes already sent, shared with the other views of the same file
     this.token = 0;
     this.active = false;
     this.onScene = null;
@@ -33,6 +34,9 @@ export class ViewLoader {
 
   stop() { this.active = false; this.token++; this.onBusy?.(false); }
 
+  /** Forget the shapes of this view's file (another file was opened in its place). */
+  reset() { this.cache.clear(); }
+
   async load({ quick }) {
     const token = ++this.token;
     const extra = this.extra();
@@ -42,11 +46,20 @@ export class ViewLoader {
     try {
       const full = Math.max(QUICK, this.budget() || FULL);
       for (const budget of quick ? [QUICK, full] : [full]) {
-        const buf = await postBuffer(this.endpoint, { ...base, budget });
-        // an empty answer: a newer request for this view replaced this one
-        if (token !== this.token || !buf.byteLength) return;
-        const scene = parseScene(buf);
-        this.viewer.setScene(scene);
+        let scene = null;
+        // the second try: the answer was for another file, or named a shape another view has let go meanwhile
+        for (let attempt = 0; attempt < 2 && !scene; attempt++) {
+          const cache = this.cache;
+          cache.pending++;
+          let buf;
+          try { buf = await postBuffer(this.endpoint, { ...base, budget, format: 3, have: cache.haveBits() }); } finally { cache.pending--; }
+          // an empty answer: a newer request for this view replaced this one
+          if (token !== this.token || !buf.byteLength) return;
+          scene = parseStream(buf, cache);
+        }
+        if (!scene) throw new Error('The 3D view could not be loaded. Move the view a little to try again.');
+        this.viewer.setStream(scene, this.cache);
+        this.cache.use(this.viewer, shapeKeys(scene));
         this.onScene?.(scene, budget === full);
         // done when everything in view fitted in the first pass
         if (scene.info.triangles < budget * 0.9) break;

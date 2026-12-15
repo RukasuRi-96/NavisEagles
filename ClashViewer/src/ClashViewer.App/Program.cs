@@ -50,8 +50,8 @@ static class Program
         }
         if (failure != null)
         {
-            MessageBox.Show($"Clash Viewer could not be updated, so the version you had is kept.\n\n{failure.Message}",
-                "Clash Viewer update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show($"Eagles Clash Viewer could not be updated, so the version you had is kept.\n\n{failure.Message}",
+                "Eagles Clash Viewer update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         var start = new ProcessStartInfo(Path.Combine(target, "ClashViewer.exe")) { UseShellExecute = false, WorkingDirectory = target };
         if (failure == null) start.ArgumentList.Add("--updated");

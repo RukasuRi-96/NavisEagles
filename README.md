@@ -1,4 +1,4 @@
-# NavisEagles Clash Viewer
+# Eagles Clash Viewer
 
 A free Windows program that opens a Navisworks **NWD** file and shows the **Clash Detective** results saved in it, without Navisworks Manage.
 It is meant for engineers who receive clash-checked NWDs from consultants and need to look at the clashes, find the elements in Revit and report back.
@@ -44,11 +44,12 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 - *Fold all* folds every heading, so the list shows just the clash groups (click one to see its clashes together); *Groups first* lists the groups before the clashes in no group.
   Sorting a column puts blanks last, so sorting by *Group* lists the groups first too.
 - *Columns* chooses what the list shows; the choice is remembered.
-- In the 3D view: left-drag to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom towards the mouse. The view can be moved while it is still loading.
+- In the 3D view: left-drag (or Shift + middle-drag) to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom towards the mouse. The view can be moved while it is still loading.
+- Moved the view by mistake? **Ctrl + Z** (or ⤺ at the bottom left of the view) goes back to the previous view, **Ctrl + Y** forward again.
 - Fly with **W A S D** (forward, left, back, right) and **Q** / **E** (down, up); hold **Shift** to go faster, and drag with the mouse while flying to look around.
 - Click an object, the clash point or a clash dot to orbit around that spot (shown by a green dot). Zoom in, click what you want to check, then left-drag to orbit around it.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, and **B** turns the section box on or off.
-- **Section box:** choose a size under *Section box* (or press **B**) to cut the model to a box around the clash. *Adjust box* shows a blue handle on each face: drag one to move only that face.
+- **Section box:** choose a size under *Section box* (or press **B**) to cut the model to a box around the clash. *Adjust box* shows a blue arrow on each face (or a dot: *Handles*): drag one to move only that face.
   *Top* and *Bottom* cut from the top down or the bottom up, and each face has − / + buttons that move it by the step you choose. *Reset* puts the box back to the size chosen.
 - In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).
   In the Navisworks view, the largest objects load first and smaller ones fill in when you stop moving.
@@ -88,21 +89,29 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 
 The **Review** tab is for your own comments, made the way Navisworks Freedom users would want to make them.
 
-1. Move to what you want to comment on. **Section › Planes** cuts the model: drag the blue arrow in the view to move a plane, or click *Rotate* and drag a ring to turn it. Each of the six planes can be aligned to the top, bottom, sides, the view or a surface you click. **Section › Box** cuts to a box whose faces you move one by one.
-2. **Save view** (or **N**) keeps the camera and the cut as a review viewpoint. Draw on it with *Cloud*, *Arrow*, *Line*, *Ellipse*, *Draw* or *Text*, and write comments with a status on the right. Drawing on a view that isn't saved yet saves it first, as in Navisworks.
-3. **Export XML for Navisworks** saves every review viewpoint (or *Selected only*) as a Navisworks viewpoints XML file. Send it to someone with Navisworks Manage or Simulate: they open the NWD, right-click in *Saved Viewpoints*, choose *Import Viewpoints*, pick the file and save the NWD. The viewpoints arrive in a folder called *Clash Viewer review*, with their comments, markups and section cuts.
+1. Move to what you want to comment on. **Section › Planes** cuts the model: drag the blue arrow in the view to move a plane, or click *Rotate* and drag a ring to turn it. Each of the six planes can be aligned to the top, bottom, sides, the view or a surface you click. **Section › Box** cuts to a box whose faces you move one by one with arrows (or dots); *Align to surface* turns the box to lie on a surface you click, and *Square to model* turns it back.
+   If the arrow is out of sight, **⌖ Bring here** puts it in the middle of the view. **–** makes the section panel small while you keep dragging the arrows.
+2. **Save view** (or **N**) keeps the camera and the cut as a review viewpoint. Double-click it in the list (or press **F2**) to rename it. Draw on it with *Cloud*, *Arrow*, *Line*, *Ellipse*, *Draw* or *Text*, and write comments with a status on the right. Drawing on a view that isn't saved yet saves it first, as in Navisworks.
+3. **Export XML for Navisworks** saves every review viewpoint (or *Selected only*) as a Navisworks viewpoints XML file. Send it to someone with Navisworks Manage or Simulate: they open the NWD, right-click in *Saved Viewpoints*, choose *Import Viewpoints*, pick the file and save the NWD. The viewpoints arrive in a folder called *Eagles Clash Viewer review*, with their comments, markups and section cuts.
    If Navisworks refuses the file, keep the message it shows and report it.
 4. **Import XML** reads a viewpoints file back, from this program or exported from Navisworks, so a review can be passed around the team.
 
-- **💬 Comment** in the clash and Viewpoints tabs copies the clash (with a section box around it) or the viewpoint into Review.
+- **⬚ Select** shows an object's properties when you click it (Ctrl + click adds more); dragging still turns the view. **Esc** clears the selection, then goes back to moving around.
+- **Selection tree** (under the review viewpoints; click its heading to show or hide it) lists the model files, levels, categories, families, types and elements. Select in it (Ctrl + click adds, Shift + click a range), then *Hide*, *See-through*, *Unhide*, *Hide others*, *See-through others* or *Show all*.
+- **💬 Comment** in the clash, Compare and Viewpoints tabs opens the clash (with a section box around it) or the viewpoint in Review to look around. It becomes a review viewpoint once you save it, draw on it or comment.
 - **⛶** or **F11** shows only the 3D view, full screen. In Review, *Panels* hides the side panels, and the panels' edges can be dragged.
 - *Detail* (High by default) sets how much of the model loads once the view stops moving: *Normal*, *High* or *Highest*. Higher shows more small objects, but takes longer and needs a better graphics card.
 - Reviews are kept on your PC, one for each NWD (by its full path), and stay when the NWD is replaced by a newer one at the same place.
 
+### Saving your progress
+
+**Progress › Save progress** (or **Ctrl + S**) saves a small `.ecv` file, usually a few kilobytes: the NWD's location, the screen, the test and clash shown, the filters, the camera, the section, the selection, and your review viewpoints with their comments and markups.
+**Progress › Open progress**, or dropping the file on the window, opens that NWD and carries on where the file was saved, on your PC or a colleague's. If the NWD isn't where it was, the program asks where it is.
+
 ### Updating
 
-Clash Viewer checks this repository's Releases page when it starts. When there is a newer version, the **Update** button at the top right gets a dot.
-Click it to see what changed, then *Download and install*: the download is checked against its published SHA-256 checksum, Clash Viewer closes, replaces its files and opens again with the same NWD.
+Eagles Clash Viewer checks this repository's Releases page when it starts. When there is a newer version, the **Update** button at the top right gets a dot.
+Click it to see what changed, then *Download and install*: the download is checked against its published SHA-256 checksum, Eagles Clash Viewer closes, replaces its files and opens again with the same NWD.
 If anything goes wrong, the old files are put back.
 If the program's folder can't be changed with your Windows account (for example under `C:\Program Files`), it says so; copy the folder somewhere you can change, or ask IT.
 
@@ -110,14 +119,14 @@ If the program's folder can't be changed with your Windows account (for example 
 
 - **By Element ID:** copy the Element ID from the *Item 1* or *Item 2* tab. In Revit, go to *Manage › Inquiry › Select by ID*, paste it and click *Show*.
   Check that the *Model* shown for the item is the Revit model you have open.
-- **By BCF:** export a BCF file from Clash Viewer and open it in Revit with a BCF add-in (several free ones exist). Each clash becomes a BCF topic with the two elements, the saved camera, the clash status, the assignee and the comments.
+- **By BCF:** export a BCF file from Eagles Clash Viewer and open it in Revit with a BCF add-in (several free ones exist). Each clash becomes a BCF topic with the two elements, the saved camera, the clash status, the assignee and the comments.
 
 ## Limits
 
-- **Read-only.** Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it never writes to the NWD: clash status changes go back as Excel or BCF, and review comments as the Navisworks viewpoints XML, which someone with Navisworks Manage imports.
-- **Review XML:** the file follows Navisworks' published viewpoints schema. The first file tried in Navisworks Manage 2027 (from 0.8.0) was refused with "The import failed"; 0.8.1 writes the schema address the way Navisworks does, but that hasn't been tried in Navisworks yet. The position of markups drawn on perspective views is the part most likely to need adjusting. Freehand markups become a series of lines, since the XML has no freehand shape.
+- **Read-only.** Eagles Clash Viewer shows the results as last saved in Navisworks. It can't re-run tests, and it never writes to the NWD: clash status changes go back as Excel or BCF, and review comments as the Navisworks viewpoints XML, which someone with Navisworks Manage imports.
+- **Review XML:** the file follows Navisworks' published viewpoints schema. A file from 0.8.1 imported into Navisworks Manage 2027 with its viewpoints, comments and markups; its clouds showed as a single arc, which 0.9.0 fixes (not yet tried in Navisworks). A section box turned with *Align to surface* hasn't been tried in Navisworks yet either. Freehand markups become a series of lines, since the XML has no freehand shape.
 - **NWD only.** NWC and NWF files don't contain clash results.
-- **The NWD format isn't published by Autodesk.** Clash Viewer reads it from what was learnt by studying NWD files. So far (December 2026) it has been tested on three consultant NWDs saved in Navisworks 2026, and on one NWD with other models appended whose clash tests were saved in an older version.
+- **The NWD format isn't published by Autodesk.** Eagles Clash Viewer reads it from what was learnt by studying NWD files. So far (December 2026) it has been tested on three consultant NWDs saved in Navisworks 2026, and on one NWD with other models appended whose clash tests were saved in an older version.
   Each part of a file (clash tests, selection tree, properties, 3D model, viewpoints) is read on its own: if one can't be read, the rest still opens and a **⚠ note** beside the file name says what is missing. If that happens, or a file doesn't open at all, keep the file and report it.
 - Some shapes may show as plain boxes when their geometry can't be read. Lines (such as centrelines) aren't drawn.
 - **Large models:** a station model can have well over 100 million triangles, more than a PC's graphics card can draw at once, so the views load the largest objects in view first. Zoom in, or set *Detail* to *High* or *Highest* in Review, to see more of the small ones.
@@ -125,7 +134,7 @@ If the program's folder can't be changed with your Windows account (for example 
 - Viewpoints: objects hidden in a viewpoint, and colour or transparency overrides saved with it, aren't applied yet. Section planes are; a viewpoint's own section *box* isn't read yet.
   Comments on viewpoints are read in the same layout as clash comments, but the test file had none, so they are untested.
 - Navisworks' *Grid Location* isn't shown yet; the level is.
-- **Compare** is Clash Viewer's own geometry check, not a Navisworks run. It looks only at the two items of each clash in the report, so it can't find new clashes.
+- **Compare** is Eagles Clash Viewer's own geometry check, not a Navisworks run. It looks only at the two items of each clash in the report, so it can't find new clashes.
   It compares the newer items' shapes as drawn (Navisworks' own shapes can be a little finer). When an item has changed, it can't always tell how the clash was found in the first place, and says *Not checked*: look at it in the two views.
   So far it has been tried on one pair of files (531 clashes, in metres and in feet).
 
@@ -143,7 +152,7 @@ clashview props  model.nwd 12345
 
 ## Building
 
-Each push that changes `ClashViewer/` runs the **Clash Viewer** workflow on a Windows runner. The workflow:
+Each push that changes `ClashViewer/` runs the **Eagles Clash Viewer** workflow on a Windows runner. The workflow:
 - builds the app and runs the unit tests;
 - starts the packaged app in self-test mode and checks that it opens without errors;
 - installs one copy over another that is still open, as the **Update** button does, and checks the files were replaced and the program restarted;
@@ -167,7 +176,7 @@ Each push that changes `ClashViewer/` runs the **Clash Viewer** workflow on a Wi
 The workflow then builds and tests that version and, if everything passes, publishes a GitHub release with `ClashViewer-win-x64.zip`, its `.sha256` checksum and the changelog section as notes.
 The notes also carry the sections of any versions that were never published (since the newest published release), so the Update window shows everything that changed.
 A release can also be made on GitHub's website (*Releases › Draft a new release*, with a new tag such as `v0.4.1`); the workflow then adds the package and the notes to it.
-Every Clash Viewer that checks for updates then offers it. Pre-releases and drafts are never offered.
+Every Eagles Clash Viewer that checks for updates then offers it. Pre-releases and drafts are never offered.
 
 To build it yourself you need the .NET 10 SDK:
 
@@ -191,7 +200,7 @@ On other systems you can preview the interface in a browser with `dotnet run --p
 | `ClashViewer/ui` | The interface (HTML, CSS and JavaScript, with three.js for the 3D view). |
 | `ClashViewer/tests` | Unit tests. They use small synthetic files and a local stand-in for GitHub, so no project model is stored in the repository. |
 | `ClashViewer/CHANGELOG.md` | What changed in each version; the release notes shown by the **Update** button. |
-| `docs/nwd-format.md` | Notes on the parts of the NWD format that Clash Viewer reads. |
+| `docs/nwd-format.md` | Notes on the parts of the NWD format that Eagles Clash Viewer reads. |
 
 Don't commit project models, NWDs or exported reports to this repository.
 Settings, the list of recent files and downloaded updates are kept in `%LOCALAPPDATA%\NavisEagles\ClashViewer`.

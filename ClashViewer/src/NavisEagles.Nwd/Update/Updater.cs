@@ -5,14 +5,14 @@ using System.Text.Json;
 
 namespace NavisEagles.Nwd.Update;
 
-/// <summary>A published version of Clash Viewer.</summary>
+/// <summary>A published version of Eagles Clash Viewer.</summary>
 public sealed record ReleaseInfo(Version Version, string Tag, string Name, string Notes, DateTime? Published,
     string AssetUrl, long AssetSize, string? Sha256, string? Sha256Url);
 
 public enum UpdateState { Idle, Checking, UpToDate, Available, Downloading, Ready, Error }
 
 /// <summary>
-/// Finds newer versions of Clash Viewer among the GitHub releases of the project, downloads the
+/// Finds newer versions of Eagles Clash Viewer among the GitHub releases of the project, downloads the
 /// Windows package, checks it against the SHA-256 published with it, and unpacks it into a staging
 /// folder. Installing (replacing the program's files) is done by <see cref="Installer"/> once the
 /// program has closed.
@@ -117,8 +117,8 @@ public sealed class Updater
             if (!CanWriteInstallFolder())
             {
                 State = UpdateState.Error;
-                Error = $"Clash Viewer cannot update itself because its folder ({installDir}) cannot be changed with your Windows account. " +
-                        "Copy the Clash Viewer folder to Documents (or ask IT to update it), then try again.";
+                Error = $"Eagles Clash Viewer cannot update itself because its folder ({installDir}) cannot be changed with your Windows account. " +
+                        "Copy the Eagles Clash Viewer folder to Documents (or ask IT to update it), then try again.";
                 return;
             }
             State = UpdateState.Downloading;

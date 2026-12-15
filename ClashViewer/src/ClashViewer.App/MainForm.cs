@@ -45,7 +45,7 @@ public sealed class MainForm : Form
         if (updater != null)
             Task.Run(() => { Installer.CleanOld(AppContext.BaseDirectory); updater.CleanStaging(); });
 
-        Text = "Clash Viewer";
+        Text = "Eagles Clash Viewer";
         using (var s = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico"))
             if (s != null) Icon = new Icon(s);
         var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1600, 900);
@@ -76,9 +76,9 @@ public sealed class MainForm : Form
         catch (WebView2RuntimeNotFoundException)
         {
             MessageBox.Show(this,
-                "Clash Viewer needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10 and 11 but is missing on this computer.\n\n" +
-                "Ask IT to install the \"Evergreen\" WebView2 Runtime from Microsoft, then start Clash Viewer again.",
-                "Clash Viewer", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                "Eagles Clash Viewer needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10 and 11 but is missing on this computer.\n\n" +
+                "Ask IT to install the \"Evergreen\" WebView2 Runtime from Microsoft, then start Eagles Clash Viewer again.",
+                "Eagles Clash Viewer", MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
             return;
         }
@@ -349,7 +349,7 @@ public sealed class MainForm : Form
                 string ext = Path.GetExtension(suggested);
                 using var dlg = new SaveFileDialog
                 {
-                    Title = ext == ".xml" ? "Save the review for Navisworks" : "Save the report",
+                    Title = ext == ".xml" ? "Save the review for Navisworks" : ext == ".ecv" ? "Save your progress" : "Save the report",
                     FileName = suggested,
                     Filter = ext switch
                     {
@@ -358,6 +358,7 @@ public sealed class MainForm : Form
                         ".bcfzip" => "BCF file (*.bcfzip)|*.bcfzip",
                         ".html" => "HTML report (*.html)|*.html",
                         ".xml" => "Navisworks viewpoints XML (*.xml)|*.xml",
+                        ".ecv" => "Eagles Clash Viewer progress (*.ecv)|*.ecv",
                         _ => "All files (*.*)|*.*",
                     },
                     InitialDirectory = lastFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
@@ -371,7 +372,7 @@ public sealed class MainForm : Form
                     e.DownloadOperation.StateChanged += (_, _) =>
                     {
                         if (e.DownloadOperation.State == CoreWebView2DownloadState.Completed) Post(new { type = "saved", path = target });
-                        else if (e.DownloadOperation.State == CoreWebView2DownloadState.Interrupted) Post(new { type = "error", message = "The report could not be saved." });
+                        else if (e.DownloadOperation.State == CoreWebView2DownloadState.Interrupted) Post(new { type = "error", message = "The file could not be saved." });
                     };
                 }
                 else

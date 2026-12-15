@@ -99,9 +99,38 @@ public sealed class Section
         throw new EndOfStreamException();
     }
 
+    // chunks being decompressed, so other threads wait for that one instead of decompressing it again
+    readonly Dictionary<int, Lazy<byte[]>> loading = new();
+
+    /// <summary>
+    /// The decompressed chunk i. Several threads can decompress different chunks at the same time;
+    /// a thread asking for a chunk that another is decompressing waits for it.
+    /// </summary>
     public byte[] GetChunk(int i)
     {
-        lock (gate) return GetChunkLocked(i);
+        Lazy<byte[]> job;
+        bool mine = false;
+        lock (gate)
+        {
+            lastUse[i] = ++useClock;
+            if (cache[i] is { } hit) return hit;
+            if (!loading.TryGetValue(i, out job!))
+            {
+                job = new Lazy<byte[]>(() => loadChunk!(i), LazyThreadSafetyMode.ExecutionAndPublication);
+                loading[i] = job;
+                mine = true;
+            }
+        }
+        try
+        {
+            var c = job.Value;
+            if (mine) lock (gate) Keep(i, c);
+            return c;
+        }
+        finally
+        {
+            if (mine) lock (gate) loading.Remove(i);
+        }
     }
 
     byte[] GetChunkLocked(int i)
@@ -110,6 +139,14 @@ public sealed class Section
         var c = cache[i];
         if (c != null) return c;
         c = loadChunk!(i);
+        Keep(i, c);
+        return c;
+    }
+
+    /// <summary>Keep chunk i in the cache, dropping the least recently used ones past the limit. Called under the lock.</summary>
+    void Keep(int i, byte[] c)
+    {
+        if (cache[i] != null) return;
         cache[i] = c;
         cachedBytes += c.Length;
         while (cachedBytes > cacheLimit)
@@ -121,7 +158,6 @@ public sealed class Section
             cachedBytes -= cache[victim]!.Length;
             cache[victim] = null;
         }
-        return c;
     }
 
     /// <summary>Copy bytes starting at <paramref name="pos"/>, across chunk borders if needed.</summary>

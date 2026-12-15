@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Clash Viewer</title>
-  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <title>Eagles Clash Viewer</title>
+  <link rel="icon" href="img/icon.png" type="image/png">
   <link rel="stylesheet" href="css/app.css">
   <script>window.__errors = []; window.addEventListener('error', (e) => window.__errors.push(String(e.message)));</script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><img src="img/icon.svg" alt=""><span>Clash Viewer</span></div>
+    <div class="brand"><img src="img/icon.png" alt=""><span>Eagles Clash Viewer</span></div>
     <button id="btnOpen" class="btn primary" title="Open an NWD file (Ctrl+O)">Open NWD…</button>
     <div id="fileInfo" class="file-info"></div>
     <nav id="modes" class="modes" role="tablist" aria-label="Screens" hidden>
@@ -32,6 +32,14 @@
         <label class="menu-check"><input type="checkbox" id="exportPictures"> Add a picture of each clash (HTML and BCF; slower)</label>
       </div>
     </div>
+    <div class="menu" id="progressMenu">
+      <button id="btnProgress" class="btn" aria-haspopup="true" aria-expanded="false" title="Save where you are, with your review comments, to carry on later or on another computer">Progress ▾</button>
+      <div class="menu-list" role="menu" hidden>
+        <button role="menuitem" id="btnSaveProgress">Save progress… (.ecv)<small>The NWD, screen, clash, filters, camera, section, selection and review comments (Ctrl+S)</small></button>
+        <button role="menuitem" id="btnOpenProgress">Open progress…<small>Opens its NWD and carries on where it was saved</small></button>
+      </div>
+      <input type="file" id="progressFile" accept=".ecv" hidden>
+    </div>
     <button id="btnUpdate" class="btn update-btn" title="Check for a newer version" hidden>Update<span id="updateDot" class="update-dot" hidden></span></button>
     <button id="btnHelp" class="btn ghost" title="Help (F1)">?</button>
   </header>
@@ -39,7 +47,7 @@
   <main id="app">
     <section id="empty" class="empty">
       <div class="empty-card">
-        <img src="img/icon.svg" alt="" class="empty-icon">
+        <img src="img/icon.png" alt="" class="empty-icon">
         <h1>Open a Navisworks NWD file</h1>
         <p>See its Clash Detective results and saved viewpoints, look at each clash in 3D, and export them to Excel, HTML or BCF.</p>
         <p class="muted">The file is read on this computer. Nothing is uploaded and no Navisworks or Autodesk account is needed.</p>
@@ -195,7 +203,7 @@
             <button class="tool" id="btnBoxEdit" aria-pressed="false" hidden title="Move each face of the box on its own: cut from the top or the bottom, or make one side bigger or smaller">Adjust box</button>
             <label class="tool check" title="See through the rest of the model (kept separately for one clash and for several shown together)"><input type="checkbox" id="ghostContext"> See-through</label>
             <label class="tool check" title="Show the two items in red and green; untick to see their own colours"><input type="checkbox" id="highlightItems" checked> Red / green</label>
-            <button class="tool" id="btnToReview" title="Comment on this view: open it in Review with its section box, to add markups and comments">💬 Comment</button>
+            <button class="tool" id="btnToReview" title="Open this view in Review, with its section box, to look around, draw markups and comment. It is kept as a review viewpoint once you save it or add a markup or comment.">💬 Comment</button>
             <button class="tool full-btn" data-full title="Full screen: the 3D view alone (F11; Esc to leave)">⛶</button>
           </div>
           <div class="box-panel" id="boxPanel" hidden>
@@ -204,7 +212,9 @@
             <label class="bp-slider" title="Raise the bottom of the box to cut the model from the bottom up"><span>Bottom</span><input type="range" id="boxBottom" step="any"><output id="boxBottomVal"></output></label>
             <div class="bp-faces" id="boxFaces"></div>
             <label class="bp-step">Each click moves a face by <select id="boxStep"><option value="0.1">0.1 m</option><option value="0.5">0.5 m</option><option value="1">1 m</option><option value="3">3 m</option></select></label>
-            <p class="muted small">Or drag a blue handle in the view to move that face only.</p>
+            <div class="bp-step" title="How the handles on the faces of the box look">Handles
+              <span class="seg"><button class="tool" data-handles="arrows" aria-pressed="true">➜ Arrows</button><button class="tool" data-handles="dots" aria-pressed="false">■ Dots</button></span></div>
+            <p class="muted small">Or drag a handle in the view to move that face only.</p>
           </div>
         </div>
         <div class="splitter" id="splitter" title="Drag to resize"></div>
@@ -236,7 +246,7 @@
             <button class="tool attention-able" id="btnViewSaved" title="Back to the saved viewpoint, with its markups (V)">Saved view</button>
             <label class="tool check" title="Show the markups drawn on this viewpoint (M)"><input type="checkbox" id="showMarkups" checked> Markups</label>
             <label class="tool check" title="See through the model"><input type="checkbox" id="viewGhost"> See-through</label>
-            <button class="tool" id="btnViewToReview" title="Copy this viewpoint, with its section and markups, into Review to comment on it">💬 Comment</button>
+            <button class="tool" id="btnViewToReview" title="Open this viewpoint in Review, with its section and markups, to look around and comment. It is kept as a review viewpoint once you save it or add a markup or comment.">💬 Comment</button>
             <button class="tool full-btn" data-full title="Full screen: the 3D view alone (F11; Esc to leave)">⛶</button>
           </div>
           <div class="viewer-status" id="viewStatus"></div>
@@ -262,6 +272,21 @@
         <ul id="rvList" class="view-tree" aria-label="Review viewpoints"></ul>
         <div id="rvEmpty" class="no-results">No review viewpoints yet. Move to what you want to comment on, then save the view, draw a markup or write a comment.</div>
         <div class="results-foot muted small" id="rvFoot"></div>
+        <div class="rv-tree" id="rvTreeBox">
+          <button class="rv-tree-head" id="rvTreeHead" aria-expanded="false" title="Show or hide the selection tree"><span class="caret">▸</span> Selection tree <span class="muted small" id="rvTreeCount"></span></button>
+          <div class="rv-tree-body" id="rvTreeBody" hidden>
+            <div class="rv-tree-tools" role="group" aria-label="Hide and show">
+              <button class="tool small-tool" data-vis="hide" title="Hide the selected objects">Hide</button>
+              <button class="tool small-tool" data-vis="ghost" title="Make the selected objects see-through">See-through</button>
+              <button class="tool small-tool" data-vis="show" title="Show the selected objects as they are again">Unhide</button>
+              <button class="tool small-tool" data-vis="hide-others" title="Hide everything but the selected objects">Hide others</button>
+              <button class="tool small-tool" data-vis="ghost-others" title="Make everything but the selected objects see-through">See-through others</button>
+              <button class="tool small-tool" data-vis="all" title="Show everything as it is again">Show all</button>
+            </div>
+            <ul id="rvTree" class="sel-tree" aria-label="Selection tree"></ul>
+            <div class="muted small st-help">Click to select; Ctrl+click adds, Shift+click a range. Double-click opens a branch.</div>
+          </div>
+        </div>
       </aside>
       <div class="rv-split" data-side="left" title="Drag to resize; double-click for the usual width"></div>
       <section class="rv-main">
@@ -275,6 +300,7 @@
           <div class="seg" role="group" aria-label="Markup tools" id="rvTools">
             <span class="bar-label">Markup</span>
             <button class="tool" data-tool="" aria-pressed="true" title="Move around the model (Esc)">Move</button>
+            <button class="tool" data-tool="select" aria-pressed="false" title="Select: click an object to see its properties; Ctrl+click adds more (S)">⬚ Select</button>
             <button class="tool" data-tool="cloud" aria-pressed="false" title="Revision cloud: drag a box">☁ Cloud</button>
             <button class="tool" data-tool="arrow" aria-pressed="false" title="Arrow: drag from tail to head">➚ Arrow</button>
             <button class="tool" data-tool="line" aria-pressed="false" title="Line">╱ Line</button>
@@ -285,7 +311,7 @@
           </div>
           <div class="rv-colors" id="rvColors" role="group" aria-label="Markup colour"></div>
           <label class="tool select" title="Line width">Width <select id="rvThick"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option></select></label>
-          <button class="tool" id="rvUndo" title="Undo the last markup or erasing (Ctrl+Z)">↶ Undo</button>
+          <button class="tool" id="rvUndo" title="Undo the last step: a markup drawn or rubbed out, or a move of the view (Ctrl+Z; Ctrl+Y goes forward again)">↶ Undo</button>
           <div class="spacer"></div>
           <button class="tool" id="rvHome" title="See the whole model (H)">Whole model</button>
           <button class="tool attention-able" id="rvBack" title="Back to the selected viewpoint, with its markups (V)">Saved view</button>
@@ -302,7 +328,11 @@
           <svg id="rvDraft" class="markup-layer" aria-hidden="true"></svg>
           <div class="rv-hint" id="rvHint" hidden></div>
           <div class="sec-panel box-panel" id="rvSecPanel" hidden>
-            <div class="bp-head"><b id="rvSecTitle">Section planes</b><button class="bp-close" id="rvSecClose" title="Hide this panel and the gizmo (the cut stays)">×</button></div>
+            <div class="bp-head"><b id="rvSecTitle">Section planes</b>
+              <button class="tool small-tool" id="rvBringHere" title="Bring the arrow into the middle of the view, when it is out of sight">⌖ Bring here</button>
+              <button class="bp-close" id="rvSecMini" title="Make this panel small: the arrows stay in the view, to drag">–</button>
+              <button class="bp-close" id="rvSecClose" title="Hide this panel and the arrows (the cut stays)">×</button></div>
+            <div class="sec-mini-row" id="rvSecMiniRow"></div>
             <div id="rvPlanesUi">
               <div class="sec-tabs" id="rvPlaneTabs" role="group" aria-label="Planes"></div>
               <label class="sec-row"><input type="checkbox" id="rvPlaneOn"> Plane <span id="rvPlaneNo">1</span> cuts the model</label>
@@ -328,8 +358,17 @@
             <div id="rvBoxUi" hidden>
               <div id="rvBoxFaces"></div>
               <div class="sec-row"><button class="tool" id="rvBoxView" title="A box around what the view looks at">Around the view</button><button class="tool" id="rvBoxModel" title="A box round the whole model">Whole model</button></div>
-              <p class="muted small">Or drag a blue handle in the view to move one face of the box.</p>
+              <div class="sec-row"><button class="tool" id="rvBoxAlign" title="Click a surface of the model: the box turns so that a face lies on it, cutting away the side you look from">Align to surface</button><button class="tool" id="rvBoxSquare" title="Turn the box back square to the model">Square to model</button></div>
+              <label class="sec-row" title="How the handles on the faces of the box look">Handles
+                <span class="seg"><button class="tool" data-handles="arrows" aria-pressed="true">➜ Arrows</button><button class="tool" data-handles="dots" aria-pressed="false">■ Dots</button></span></label>
+              <p class="muted small">Or drag a handle in the view to move one face of the box.</p>
             </div>
+          </div>
+          <div class="rv-props" id="rvProps" hidden>
+            <div class="bp-head"><b id="rvPropsTitle">Properties</b>
+              <button class="bp-close" id="rvPropsMini" title="Make this panel small">–</button>
+              <button class="bp-close" id="rvPropsClose" title="Close (the selection stays)">×</button></div>
+            <div class="rv-props-body" id="rvPropsBody"></div>
           </div>
           <div class="viewer-status" id="rvStatus"></div>
           <div class="viewer-busy" id="rvBusy" hidden><div class="spinner"></div></div>
@@ -341,16 +380,21 @@
   </main>
 
   <dialog id="helpDialog" class="help">
-    <h2>Clash Viewer</h2>
+    <h2>Eagles Clash Viewer</h2>
     <p>Reads the Clash Detective results and saved viewpoints in a Navisworks NWD file, without Navisworks.</p>
     <h3>Moving around the 3D view</h3>
     <ul>
-      <li><b>Left drag</b>: orbit · <b>Middle drag</b>, <b>right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom towards the mouse (it keeps its pace however close you get, and goes on through a wall). You can move the view while it is still loading.</li>
+      <li><b>Left drag</b> or <b>Shift + middle drag</b>: orbit · <b>Middle drag</b>, <b>right drag</b> or <b>Shift + drag</b>: pan · <b>Wheel</b>: zoom towards the mouse (it keeps its pace however close you get, and goes on through a wall). You can move the view while it is still loading.</li>
       <li><b>Fly</b> with the keyboard: <b>W</b> / <b>S</b> forward and back, <b>A</b> / <b>D</b> left and right, <b>Q</b> / <b>E</b> down and up; hold <b>Shift</b> to go faster. Drag with the mouse while flying to look around. The pace suits what is ahead when you start.</li>
       <li><b>Click</b> an object, a clash dot or the clash point to orbit around that spot: a green dot shows the point the view turns around. Zoom in, click what you want to look at, then drag to orbit around it.</li>
       <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items (or to all the clashes shown together) · <b>B</b>: section box on or off</li>
-      <li><b>Section box</b> cuts the model to a box around the clash. <i>Adjust box</i> moves each face on its own: drag the <i>Top</i> or <i>Bottom</i> slider to cut from the top down or from the bottom up, use − and + to move one face in or out, or drag a blue handle in the view.</li>
+      <li><b>Section box</b> cuts the model to a box around the clash. <i>Adjust box</i> moves each face on its own: drag the <i>Top</i> or <i>Bottom</i> slider to cut from the top down or from the bottom up, use − and + to move one face in or out, or drag a blue arrow (or dot: <i>Handles</i>) in the view.</li>
+      <li><b>Ctrl + Z</b> or <b>⤺</b>: back to the previous view, if you moved it by mistake · <b>Ctrl + Y</b> or <b>⤻</b>: forward again (also <b>Alt + ←</b> / <b>Alt + →</b>)</li>
       <li>The Navisworks view loads the largest objects first; smaller ones appear when you stop moving or zoom in.</li>
+    </ul>
+    <h3>Saving your progress</h3>
+    <ul>
+      <li><b>Progress › Save progress</b> (or <b>Ctrl + S</b>) saves a small <i>.ecv</i> file with the NWD's location, the screen, the test and clash shown, the filters, the camera, the section, the selection and your review viewpoints. <b>Progress › Open progress</b>, or dropping the file on the window, opens the NWD and carries on from there, also on a colleague's PC.</li>
     </ul>
     <h3>Clash list</h3>
     <ul>
@@ -373,14 +417,17 @@
     <ul>
       <li>Shows the viewpoints saved in Navisworks with their section cuts, markups and comments. Text markups are listed as notes.</li>
       <li><b>↑ / ↓</b>: previous or next viewpoint · <b>V</b>: back to the saved view · <b>M</b>: markups on or off. Markups hide when you move, as in Navisworks.</li>
-      <li><b>💬 Comment</b> copies the viewpoint (or the clash shown) into <i>Review</i>, to comment on it there.</li>
+      <li><b>💬 Comment</b> opens the viewpoint (or the clash shown) in <i>Review</i> to look around; it becomes a review viewpoint once you save it, draw on it or comment.</li>
     </ul>
     <h3>Review: your own comments, markups and section cuts</h3>
     <ul>
-      <li>Move to what you want to comment on, then <b>Save view</b> (or press <b>N</b>). Draw on it with <i>Cloud</i>, <i>Arrow</i>, <i>Line</i>, <i>Ellipse</i>, <i>Draw</i> and <i>Text</i>, pick a colour and width, and write comments with a status (New, Active, Approved, Resolved) on the right. A markup drawn on a view that is not saved yet saves it first, as in Navisworks. <i>Erase</i> rubs out a markup; <b>Ctrl + Z</b> undoes.</li>
+      <li>Move to what you want to comment on, then <b>Save view</b> (or press <b>N</b>). Double-click a viewpoint in the list, or press <b>F2</b>, to rename it. Draw on it with <i>Cloud</i>, <i>Arrow</i>, <i>Line</i>, <i>Ellipse</i>, <i>Draw</i> and <i>Text</i>, pick a colour and width, and write comments with a status (New, Active, Approved, Resolved) on the right. A markup drawn on a view that is not saved yet saves it first, as in Navisworks. <i>Erase</i> rubs out a markup; <b>Ctrl + Z</b> undoes.</li>
       <li>While a markup tool is on, the left button draws; the middle or right button and the wheel still move the view. <b>Esc</b> goes back to moving around.</li>
+      <li><b>⬚ Select</b>: click an object to see its properties, with its Element ID to copy; <b>Ctrl + click</b> adds more. Dragging still turns the view. <b>Esc</b> clears the selection, then goes back to moving around.</li>
+      <li><b>Selection tree</b> (click its heading under the viewpoints to show or hide it): model files, levels, categories, families, types and elements. Select in it (<b>Ctrl + click</b> adds, <b>Shift + click</b> a range), then <i>Hide</i>, <i>See-through</i>, <i>Unhide</i>, <i>Hide others</i>, <i>See-through others</i> or <i>Show all</i>.</li>
       <li><b>Section › Planes</b>: up to six planes, each cutting at once. Each can be aligned to the top, bottom, front, back, left or right, to the view, or to a surface you click. Drag the blue arrow in the view to move the plane (or use the slider), switch to <i>Rotate</i> and drag a ring to turn it, and <i>Flip</i> keeps the other side.</li>
-      <li><b>Section › Box</b>: a box around the view; move each face on its own with its slider or by dragging a blue handle.</li>
+      <li><b>Section › Box</b>: a box around the view; move each face on its own with its slider or by dragging its blue arrow (or dot). <i>Align to surface</i> turns the box to lie on a surface you click; <i>Square to model</i> turns it back.</li>
+      <li><b>⌖ Bring here</b> puts the plane's arrow in the middle of the view when you can't find it. <b>–</b> makes the section panel small; the arrows stay in the view.</li>
       <li><b>P</b>: planes on or off · <b>B</b>: box on or off · <b>H</b>: whole model · <b>V</b>: back to the saved view · <b>M</b>: markups on or off · <b>↑ / ↓</b>: previous or next viewpoint</li>
       <li><b>Export XML for Navisworks</b> saves the viewpoints with their comments, markups and section cuts as a Navisworks viewpoints file. Someone with Navisworks Manage or Simulate opens the NWD, right-clicks in <i>Saved Viewpoints</i>, chooses <i>Import Viewpoints</i>, and saves the NWD. <b>Import XML</b> reads such a file back, from this program or from Navisworks (<i>Export Viewpoints</i>).</li>
       <li><b>Detail</b> sets how much of the model loads once the view stops moving. A station model is too big to draw whole, so the largest objects in view load first: <i>High</i> (the usual) loads about two and a half times as many as the other tabs, and <i>Highest</i> more again, but needs a better graphics card and takes longer.</li>
@@ -399,7 +446,7 @@
   </dialog>
 
   <dialog id="updateDialog" class="help update-dialog">
-    <h2>Update Clash Viewer</h2>
+    <h2>Update Eagles Clash Viewer</h2>
     <div id="updateBody"></div>
     <div class="dlg-foot"><button class="btn" id="updateClose">Close</button></div>
   </dialog>

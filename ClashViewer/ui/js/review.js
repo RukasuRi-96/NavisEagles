@@ -2,10 +2,12 @@
 // planes or a box, markups (redlines) and comments. The review of each NWD is kept on this computer and
 // exported as Navisworks viewpoints XML, for someone with Navisworks Manage to import into the NWD.
 import * as api from './api.js';
-import { Viewer3D } from './viewer3d.js';
+import { Viewer3D, copyBox, boxExtent, boxCorners, squareBox } from './viewer3d.js';
 import { ViewLoader, sceneStatus, DETAIL } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { RedlinePad } from './redline.js';
+import { SelectionTree } from './seltree.js';
+import { propsHtml } from './props.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -51,6 +53,11 @@ export class ReviewScreen {
     this.collapsed = new Set();
     this.author = localStorage.getItem('reviewAuthor') || '';
     this.sec = this.emptySection();
+    this.tree = new SelectionTree({
+      list: $('rvTree'), toast: (t, ms) => this.toast(t, ms),
+      onChange: () => this.selectionChanged(),
+      onFocus: (node) => this.showProps(node),
+    });
     this.bindUi();
   }
 
@@ -72,6 +79,11 @@ export class ReviewScreen {
     this.started = false;
     this.pendingOpen = null;
     this.sec = this.emptySection();
+    this.tree.reset();
+    this.propsToken = (this.propsToken || 0) + 1;
+    $('rvProps').hidden = true;
+    this.selectionChanged(false);
+    if (this.treeOpen) this.tree.ensure();
     this.loader?.stop();
     if (this.viewer) {
       this.viewer.clear();
@@ -115,7 +127,7 @@ export class ReviewScreen {
     this.saveTimer = null;
     fetch('/api/review/save', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
-      body: JSON.stringify({ version: 1, views: this.views }),
+      body: JSON.stringify({ version: 2, views: this.views }),
     }).then(async (r) => {
       if (!r.ok) this.toast(`The review could not be saved: ${(await r.json().catch(() => ({}))).error || r.statusText}`, 6000);
     }, (e) => this.toast(`The review could not be saved: ${e.message}`, 6000));
@@ -127,7 +139,16 @@ export class ReviewScreen {
     if (!this.viewer) this.makeViewer();
     this.viewer.resize();
     await this.ensureLoaded();
-    if (this.pendingOpen) {
+    if (this.pendingRestore) {
+      const r = this.pendingRestore;
+      this.pendingRestore = null;
+      this.started = true;
+      this.restoreNow(r);
+    } else if (this.pendingDraft) {
+      this.pendingDraft = false;
+      this.started = true;
+      this.openDraft();
+    } else if (this.pendingOpen) {
       const id = this.pendingOpen;
       this.pendingOpen = null;
       this.started = true;
@@ -147,6 +168,7 @@ export class ReviewScreen {
 
   makeViewer() {
     const v = this.viewer = new Viewer3D($('rvCanvas'));
+    v.historyKeys = false;   // Ctrl+Z here also undoes markups, in the order things were done (see undo)
     v.setOptions({ colours: true, highlight: true, ghost: $('rvGhost').checked });
     this.loader = new ViewLoader(v, 'review', () => this.sceneExtra());
     this.loader.budget = () => DETAIL[$('rvDetailLevel').value] || DETAIL.high;
@@ -163,6 +185,7 @@ export class ReviewScreen {
       if (this.current && !this.moved) this.applyCamera(this.current);
       this.drawOverlay();
     });
+    v.on('pick', (p) => this.onPick(p));
     v.on('planechange', (g) => this.onGizmo(g, false));
     v.on('planedone', (g) => this.onGizmo(g, true));
     v.on('boxchange', (b) => { this.sec.box = b; this.syncBoxUi(); });
@@ -181,13 +204,14 @@ export class ReviewScreen {
   /** The section to draw with each scene request (the model shows in its own colours, as Navisworks will show the viewpoint). */
   sceneExtra() {
     const s = this.viewerSection();
-    const extra = { planes: s.planes };
-    if (s.box) { extra.boxMin = s.box.min; extra.boxMax = s.box.max; }
+    const extra = { planes: s.planes, ...this.tree.request() };
+    if (s.box) { const e = boxExtent(s.box); extra.boxMin = e.min; extra.boxMax = e.max; }
     return extra;
   }
 
   /** The whole model, from above at an angle. */
   home() {
+    this.dropDraft();
     const b = this.doc?.bounds;
     if (b) {
       const corners = [];
@@ -208,6 +232,7 @@ export class ReviewScreen {
   open(id, scroll = true) {
     const v = this.views.find((x) => x.id === id);
     if (!v) return;
+    this.draft = null;
     this.currentId = id;
     this.sec = this.sectionFrom(v.section, this.sec);
     this.viewer.clear();
@@ -232,6 +257,7 @@ export class ReviewScreen {
 
   backToSaved() {
     const v = this.current;
+    if (!v && this.draft) { this.openDraft(); return; }
     if (!v) return;
     this.applyCamera(v);
     this.pivotSet = false;
@@ -260,8 +286,17 @@ export class ReviewScreen {
       const planes = s.planes.filter(Boolean).map((p) => clone(p));
       return planes.length ? { mode: 'planes', planes } : null;
     }
-    if (s.mode === 'box' && s.box) return { mode: 'box', boxMin: s.box.min.slice(), boxMax: s.box.max.slice() };
+    if (s.mode === 'box' && s.box) return { mode: 'box', boxMin: s.box.min.slice(), boxMax: s.box.max.slice(), boxRotation: s.box.rot ? s.box.rot.slice() : null };
     return null;
+  }
+
+  /** The name, or the name with a number after it when another viewpoint has it already. */
+  uniqueName(name) {
+    const used = new Set(this.views.map((v) => v.name));
+    if (!used.has(name)) return name;
+    let n = 2;
+    while (used.has(`${name} (${n})`)) n++;
+    return `${name} (${n})`;
   }
 
   nextName() {
@@ -273,10 +308,15 @@ export class ReviewScreen {
 
   /** Save what is shown now as a new review viewpoint. */
   saveNew(name) {
+    const d = this.draft;
+    this.draft = null;
     const v = {
-      id: uid(), name: name || this.nextName(), folder: '', created: new Date().toISOString(),
-      camera: this.captureCamera(), section: this.captureSection(), redlines: [], comments: [],
+      id: uid(), name: name || (d ? this.uniqueName(d.name) : this.nextName()), folder: d?.folder || '', created: new Date().toISOString(),
+      camera: this.captureCamera(), section: this.captureSection(),
+      // markups copied from a viewpoint of the NWD fit only its own camera
+      redlines: d && !this.moved ? d.redlines.map((r) => ({ ...r, points: r.points.slice() })) : [], comments: [],
     };
+    if (d?.source) v.source = d.source;
     this.views.push(v);
     this.currentId = v.id;
     this.moved = false;
@@ -320,21 +360,43 @@ export class ReviewScreen {
   }
 
   /**
-   * Add a viewpoint made elsewhere (from a clash, or a viewpoint of the NWD) and open it when the screen
-   * shows. view: { name, camera, section?, redlines?, source?, clash?, folder? }.
+   * Look at a clash or a viewpoint of the NWD here without saving it yet (💬 Comment): it becomes a review
+   * viewpoint once saved, or when a markup or comment is made on it. view: name, source, folder, camera,
+   * section and redlines.
    */
-  async addView(view) {
+  async showDraft(view) {
     await this.ensureLoaded();
-    const v = {
-      id: uid(), folder: '', created: new Date().toISOString(), redlines: [], comments: [], section: null, ...view,
-    };
-    this.views.push(v);
-    this.currentId = v.id;
-    this.pendingOpen = v.id;
-    this.save();
+    this.draft = { folder: '', redlines: [], section: null, ...view };
+    this.currentId = null;
+    this.pendingOpen = null;
+    if (this.viewer && this.started && !$('reviewWorkspace').hidden) this.openDraft();
+    else this.pendingDraft = true;
+  }
+
+  openDraft() {
+    const d = this.draft;
+    if (!d) return;
+    this.currentId = null;
+    this.sec = this.sectionFrom(d.section, this.sec);
+    this.viewer.clear();
+    this.viewer.setCamera({ ...d.camera, fit: true, distance: d.camera.focal > 0 ? d.camera.focal : undefined });
+    this.moved = false;
+    this.applySection(false, true);
+    this.changed = false;
+    this.pivotSet = false;
+    this.drawOverlay();
+    this.updateGizmo();
     this.renderList();
     this.renderDetail();
-    return v;
+    this.renderSectionUi();
+    $('rvStatus').textContent = '';
+    this.loader.start();
+  }
+
+  dropDraft() {
+    if (!this.draft) return;
+    this.draft = null;
+    this.renderDetail();
   }
 
   markChanged() {
@@ -356,7 +418,7 @@ export class ReviewScreen {
     const v = this.current;
     if (!v) return;
     v.redlines.push(r);
-    this.undoList.push({ view: v, kind: 'add', redline: r });
+    this.undoList.push({ view: v, kind: 'add', redline: r, time: performance.now() });
     this.save();
     this.drawOverlay();
     this.renderDetail();
@@ -367,14 +429,18 @@ export class ReviewScreen {
     const v = this.current;
     if (!v) return;
     const [r] = v.redlines.splice(i, 1);
-    this.undoList.push({ view: v, kind: 'erase', redline: r, index: i });
+    this.undoList.push({ view: v, kind: 'erase', redline: r, index: i, time: performance.now() });
     this.save();
     this.drawOverlay();
     this.renderDetail();
     this.renderList();
   }
 
+  /** Undo the latest step: a markup drawn or rubbed out, or a move of the view (Ctrl+Z). */
   undo() {
+    const last = this.undoList.at(-1);
+    const view = this.viewer?.lastViewChange || 0;
+    if (view && (!last || view > last.time)) { this.viewer.goView(-1); return; }
     const u = this.undoList.pop();
     if (!u) { this.toast('Nothing to undo'); return; }
     if (u.kind === 'add') {
@@ -390,9 +456,47 @@ export class ReviewScreen {
     this.renderList();
   }
 
+  /** Rename a viewpoint where it is listed: Enter keeps the new name, Esc leaves it as it was. */
+  rename(id) {
+    const v = this.views.find((x) => x.id === id);
+    const li = v && document.querySelector(`#rvList [data-view="${CSS.escape(id)}"]`);
+    const name = li?.querySelector('.vt-name');
+    if (!name) return;
+    const box = document.createElement('input');
+    box.className = 'vt-rename';
+    box.value = v.name;
+    box.setAttribute('aria-label', 'Viewpoint name');
+    name.replaceChildren(box);
+    box.focus();
+    box.select();
+    let done = false;
+    const finish = (keep) => {
+      if (done) return;
+      done = true;
+      const text = box.value.trim();
+      if (keep && text && text !== v.name) {
+        v.name = text;
+        this.save();
+        if (v === this.current) this.renderDetail();
+      }
+      this.renderList();
+    };
+    box.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    };
+    box.onblur = () => finish(true);
+    box.onclick = (e) => e.stopPropagation();
+  }
+
+  /** Forward again to the view undone (Ctrl+Y). */
+  redo() {
+    if (!this.viewer?.goView(1)) this.toast('Nothing to redo');
+  }
+
   drawOverlay() {
     const svg = $('rvMarkup');
-    const v = this.current;
+    const v = this.current || this.draft;
     const on = v && !this.moved && $('rvShowMarkups').checked;
     $('rvBack').classList.toggle('attention', !!(v && this.moved && v.redlines.length));
     if (!on || !this.viewer) { svg.replaceChildren(); return; }
@@ -401,8 +505,15 @@ export class ReviewScreen {
 
   setTool(tool) {
     this.stopPicking();
-    this.pad?.setTool(tool);
+    const select = tool === 'select';
+    this.pad?.setTool(select ? null : tool);
+    if (this.viewer) this.viewer.selectMode = select;
+    $('rvViewer').classList.toggle('selecting', select);
     for (const b of document.querySelectorAll('#rvTools [data-tool]')) b.setAttribute('aria-pressed', String((b.dataset.tool || null) === (tool || null)));
+    if (select) {
+      this.hint('Click an object to select it and see its properties; Ctrl+click adds or takes away. Drag still turns the view. Esc: clear the selection, then back to moving around.');
+      return;
+    }
     const hints = {
       cloud: 'Drag a box to draw a revision cloud.', arrow: 'Drag from the tail to the head of the arrow.', line: 'Drag to draw a line.',
       ellipse: 'Drag a box to draw an ellipse.', freehand: 'Drag to draw.', text: 'Click where the text goes, type it, then press Enter.',
@@ -414,6 +525,132 @@ export class ReviewScreen {
   hint(text) {
     $('rvHint').textContent = text;
     $('rvHint').hidden = !text;
+  }
+
+  // ---------- progress files ----------
+
+  /** What Review shows now, for a progress file (its viewpoints go in the file separately). */
+  state() {
+    return {
+      view: this.currentId, draft: this.draft ? clone(this.draft) : null,
+      camera: this.viewer && this.started && this.moved ? this.viewer.cameraState() : null,
+      section: this.captureSection(), sectionPanel: this.sec.panel,
+      tree: this.tree.state(), treeOpen: this.treeOpen,
+      detail: $('rvDetailLevel').value, ghost: $('rvGhost').checked, markups: $('rvShowMarkups').checked,
+    };
+  }
+
+  /**
+   * Add the review viewpoints of a progress file: new ones are added, and one kept here too is replaced when the
+   * file's copy was changed later. Returns how many were added and replaced.
+   */
+  async mergeViews(list) {
+    await this.ensureLoaded();
+    let added = 0, replaced = 0;
+    const when = (v) => Date.parse(v.modified || v.created || '') || 0;
+    for (const v of Array.isArray(list) ? list : []) {
+      if (!v?.id || !v.camera) continue;
+      const i = this.views.findIndex((x) => x.id === v.id);
+      if (i < 0) { this.views.push(v); added++; } else if (when(v) > when(this.views[i])) { this.views[i] = v; replaced++; }
+    }
+    if (added || replaced) { this.save(); this.renderList(); this.renderDetail(); }
+    return { added, replaced };
+  }
+
+  /** Show what a progress file kept when Review is next shown. */
+  restore(r) {
+    if (!r) return;
+    this.tree.restore(r.tree);
+    this.selectionChanged(false);
+    if (typeof r.treeOpen === 'boolean') this.showTree(r.treeOpen);
+    if (r.detail && DETAIL[r.detail]) $('rvDetailLevel').value = r.detail;
+    if (typeof r.ghost === 'boolean') { $('rvGhost').checked = r.ghost; this.viewer?.setOptions({ ghost: r.ghost }); }
+    if (typeof r.markups === 'boolean') $('rvShowMarkups').checked = r.markups;
+    this.pendingRestore = r;
+  }
+
+  async restoreNow(r) {
+    await this.ensureLoaded();
+    this.viewer.setOptions({ ghost: $('rvGhost').checked });
+    if (r.view && this.views.some((v) => v.id === r.view)) this.open(r.view);
+    else if (r.draft?.camera) { this.draft = r.draft; this.openDraft(); } else this.home();
+    this.sec = this.sectionFrom(r.section, { panel: !!r.sectionPanel, gizmo: this.sec.gizmo });
+    if (r.camera) {
+      this.viewer.restoreCamera(r.camera);
+      this.moved = true;
+      this.drawOverlay();
+    }
+    this.applySection(false, true);
+    this.renderSectionUi();
+    this.loader.load({ quick: false });
+  }
+
+  // ---------- selecting objects, the selection tree and properties ----------
+
+  get treeOpen() { return !$('rvTreeBody').hidden; }
+
+  /** Show or hide the selection tree (kept for next time). */
+  showTree(open) {
+    $('rvTreeBody').hidden = !open;
+    $('rvTreeBox').classList.toggle('open', open);
+    $('rvTreeHead').setAttribute('aria-expanded', String(open));
+    $('rvTreeHead').querySelector('.caret').textContent = open ? '▾' : '▸';
+    localStorage.setItem('reviewTree', open ? '1' : '0');
+    if (open && this.doc) this.tree.ensure();
+  }
+
+  /** An object clicked in the view in select mode (frag null: empty space). */
+  async onPick({ frag, add }) {
+    const token = ++this.propsToken;
+    if (frag == null) {
+      if (!add) { await this.tree.pick(null, false); $('rvProps').hidden = true; }
+      return;
+    }
+    try {
+      const d = await api.getJson(`/api/fragments/${frag}`);
+      if (token !== this.propsToken) return;
+      const node = d.path.length ? d.path[d.path.length - 1].node : d.summary.node;
+      this.showPropsDetail(d);
+      await this.tree.pick(node, add, d.path, this.treeOpen);
+    } catch (e) {
+      if (token === this.propsToken) this.toast(`This object could not be read: ${e.message}`, 5000);
+    }
+  }
+
+  /** The selection or what is hidden changed: draw the view again (reload: false, only the count). */
+  selectionChanged(reload = true) {
+    const n = this.tree.selected.size, steps = this.tree.steps.length;
+    $('rvTreeCount').textContent = [n ? `${n.toLocaleString('en')} selected` : '', steps ? 'some hidden' : ''].filter(Boolean).join(' · ');
+    if (!reload || !this.loader?.active) return;
+    clearTimeout(this.selTimer);
+    this.selTimer = setTimeout(() => this.loader.load({ quick: false }), 120);
+  }
+
+  async showProps(node) {
+    const token = ++this.propsToken;
+    try {
+      const d = await api.getJson(`/api/nodes/${node}`);
+      if (token === this.propsToken) this.showPropsDetail(d);
+    } catch (e) {
+      if (token === this.propsToken) this.toast(`This object could not be read: ${e.message}`, 5000);
+    }
+  }
+
+  /** The properties panel over the view, for an object (from /api/nodes or /api/fragments). */
+  showPropsDetail(d) {
+    const m = d.summary;
+    const kv = (k, v) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
+    const id = (k, v) => (v ? `<dt>${k}</dt><dd><span class="id-row"><span>${esc(v)}</span><button class="copy" data-copy="${esc(v)}" data-what="${k}">Copy</button></span></dd>` : '');
+    const n = this.tree.selected.size;
+    $('rvPropsTitle').textContent = m.label || m.name || d.path?.at(-1)?.name || 'Properties';
+    $('rvPropsTitle').title = (d.path || []).map((p) => p.name).join(' › ');
+    this.propsData = d;
+    $('rvPropsBody').innerHTML = `${n > 1 ? `<p class="muted small pad">${n.toLocaleString('en')} objects selected; showing the last one picked.</p>` : ''}
+      <dl class="kv">${kv('Model file', m.model)}${kv('Category', m.category)}${kv('Family', m.family)}${kv('Type', m.typeName)}${kv('Level', m.level)}${kv('Layer', m.layer)}
+      ${id('Element ID', m.elementId)}${id('IFC GUID', m.ifcGuid)}${kv('Workset', d.workset)}</dl>
+      <input class="prop-filter" id="rvPropFilter" type="search" placeholder="Filter properties" value="${esc(this.propFilter || '')}">
+      <div id="rvPropList">${propsHtml(d.properties || [], this.propFilter || '')}</div>`;
+    $('rvProps').hidden = false;
   }
 
   // ---------- comments ----------
@@ -447,7 +684,7 @@ export class ReviewScreen {
       s.active = Math.max(0, s.planes.findIndex((p) => p?.enabled));
     } else if (section?.mode === 'box' && section.boxMin && section.boxMax) {
       s.mode = 'box';
-      s.box = { min: section.boxMin.slice(), max: section.boxMax.slice() };
+      s.box = copyBox({ min: section.boxMin, max: section.boxMax, rot: section.boxRotation || null });
     }
     return s;
   }
@@ -521,7 +758,7 @@ export class ReviewScreen {
     const diag = b ? Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) : 100 * this.unit;
     const look = this.viewer.lookAt();
     const size = Math.max(4 * this.unit, Math.min(diag * 0.6, look.distance * 1.4));
-    this.viewer.setPlaneGizmo({ point: p.point, normal: p.normal, size, mode: this.sec.gizmo });
+    this.viewer.setPlaneGizmo({ point: p.point, normal: p.normal, size, mode: this.sec.gizmo, key: this.sec.active });
   }
 
   onGizmo(g, done) {
@@ -536,13 +773,17 @@ export class ReviewScreen {
     this.syncPlaneSlider();
   }
 
-  /** Wait for a click on the model, to lay the plane on that surface. */
+  /** Wait for a click on the model, to lay the plane (or a face of the box) on that surface. */
   startPicking() {
     this.pad?.setTool(null);
+    if (this.viewer) this.viewer.selectMode = false;
+    $('rvViewer').classList.remove('selecting');
     for (const b of document.querySelectorAll('#rvTools [data-tool]')) b.setAttribute('aria-pressed', String(!b.dataset.tool));
     this.picking = true;
     $('rvViewer').classList.add('picking');
-    this.hint('Click a surface of the model: the plane is laid on it, cutting away the side you look from. Esc: cancel.');
+    this.hint(this.sec.mode === 'box'
+      ? 'Click a surface of the model: the box turns so that a face lies on it, cutting away the side you look from. Esc: cancel.'
+      : 'Click a surface of the model: the plane is laid on it, cutting away the side you look from. Esc: cancel.');
   }
 
   stopPicking() {
@@ -556,6 +797,13 @@ export class ReviewScreen {
   pickSurface(x, y) {
     const hit = this.viewer.surfaceAt(x, y);
     if (!hit) { this.toast('No surface there: click on the model.'); return; }
+    if (this.sec.mode === 'box') {
+      this.stopPicking();
+      if (!this.sec.box) return;
+      this.sec.box = this.viewer.alignedBox(this.sec.box, hit.point, hit.normal);
+      this.sectionChanged(true, true);
+      return;
+    }
     const p = this.activePlane();
     this.stopPicking();
     if (!p) return;
@@ -572,9 +820,24 @@ export class ReviewScreen {
     const s = this.sec;
     for (const b of document.querySelectorAll('[data-sec]')) b.setAttribute('aria-pressed', String(b.dataset.sec === s.mode));
     $('rvSecPanel').hidden = !(s.panel && s.mode !== 'off');
-    $('rvPlanesUi').hidden = s.mode !== 'planes';
-    $('rvBoxUi').hidden = s.mode !== 'box';
+    $('rvSecPanel').classList.toggle('mini', !!this.secMini);
+    $('rvSecMini').textContent = this.secMini ? '▢' : '–';
+    $('rvSecMini').title = this.secMini ? 'Show the whole panel' : 'Make this panel small: the arrows stay in the view, to drag';
+    $('rvPlanesUi').hidden = s.mode !== 'planes' || !!this.secMini;
+    $('rvBoxUi').hidden = s.mode !== 'box' || !!this.secMini;
+    $('rvBringHere').hidden = s.mode !== 'planes';
     $('rvSecTitle').textContent = s.mode === 'box' ? 'Section box' : 'Section planes';
+    // made small: the planes to choose from and how the arrow works, on one line
+    const mini = $('rvSecMiniRow');
+    mini.hidden = !this.secMini;
+    if (this.secMini && s.mode === 'planes') {
+      mini.innerHTML = s.planes.map((p, i) => `<button class="sec-tab${p?.enabled ? ' on' : ''}${p && !p.enabled ? ' off' : ''}" data-slot="${i}" aria-pressed="${i === s.active}" title="Plane ${i + 1}">${i + 1}</button>`).join('')
+        + `<span class="seg"><button class="tool" data-gz="move" aria-pressed="${s.gizmo === 'move'}" title="Drag the arrow to move the plane">Move</button><button class="tool" data-gz="rotate" aria-pressed="${s.gizmo === 'rotate'}" title="Drag a ring to turn the plane">Rotate</button></span>`;
+    } else if (this.secMini) {
+      mini.innerHTML = `<span class="muted small">Drag a handle in the view to move a face.</span>`;
+    }
+    for (const b of document.querySelectorAll('[data-handles]')) b.setAttribute('aria-pressed', String(b.dataset.handles === Viewer3D.handleStyle));
+    if (s.mode === 'box') $('rvBoxSquare').disabled = !s.box?.rot;
     if (s.mode === 'planes') {
       $('rvPlaneTabs').innerHTML = s.planes.map((p, i) =>
         `<button class="sec-tab${p?.enabled ? ' on' : ''}${p && !p.enabled ? ' off' : ''}" data-slot="${i}" aria-pressed="${i === s.active}" title="Plane ${i + 1}${p ? (p.enabled ? ' (cutting)' : ' (off)') : ' (not used)'}">${i + 1}</button>`).join('');
@@ -655,10 +918,18 @@ export class ReviewScreen {
     const box = this.sec.box;
     if (!box) return;
     const b = this.doc?.bounds;
+    // a turned box: its faces move along its own axes, over what the model spans along them
+    const along = (axis) => {
+      if (!b) return null;
+      const a = boxCorners({ min: [0, 0, 0], max: [axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0], rot: box.rot }).at(-1);
+      const v = boxCorners(b).map((c) => dot(c, a));
+      return { min: Math.min(...v), max: Math.max(...v) };
+    };
     for (const [face, axis, side] of BOX_FACES) {
       const r = $(`rvBox-${face}`);
       if (!r) continue;
-      let lo = b ? b.min[axis] : box.min[axis] - 50 * this.unit, hi = b ? b.max[axis] : box.max[axis] + 50 * this.unit;
+      const span = box.rot ? along(axis) : b && { min: b.min[axis], max: b.max[axis] };
+      let lo = span ? span.min : box.min[axis] - 50 * this.unit, hi = span ? span.max : box.max[axis] + 50 * this.unit;
       const pad = (hi - lo) * 0.05 + this.unit;
       lo = Math.min(lo - pad, box.min[axis]); hi = Math.max(hi + pad, box.max[axis]);
       r.min = String(lo); r.max = String(hi);
@@ -725,6 +996,28 @@ export class ReviewScreen {
   renderDetail() {
     const v = this.current;
     const el = $('rvDetail');
+    if (!v && this.draft) {
+      const d = this.draft;
+      el.innerHTML = `<div class="rv-head rv-draft">
+        <div class="rv-draft-tag">Not saved yet</div>
+        <h3>${esc(d.name)}</h3>
+        ${d.source ? `<div class="muted small">From ${esc(d.source)}</div>` : ''}
+        <p class="small">Look around first if you like. It is kept as a review viewpoint when you save it, draw a markup or write a comment.</p>
+        <div class="rv-btns">
+          <button class="btn small-btn primary" data-act="new" title="Keep the view shown now as a review viewpoint (N)">Save view</button>
+          <button class="btn small-btn" data-act="back" title="Back to the view it started from (V)">Go to view</button>
+          <button class="btn small-btn" data-act="drop" title="Leave it unsaved">Discard</button>
+        </div>
+      </div>${this.commentForm()}`;
+      el.querySelector('.rv-btns').onclick = (e) => {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (act === 'new') { const n = this.saveNew(); this.toast(`Saved as "${n.name}"`); }
+        else if (act === 'back') this.openDraft();
+        else if (act === 'drop') { this.draft = null; this.moved = true; this.drawOverlay(); this.renderDetail(); }
+      };
+      this.bindCommentForm();
+      return;
+    }
     if (!v) {
       el.innerHTML = `<div class="rv-intro">
         <h3>Review</h3>
@@ -740,7 +1033,7 @@ export class ReviewScreen {
     const cam = v.camera.orthographic ? `Orthographic, ${(v.camera.height / this.unit).toFixed(1)} m tall` : `Perspective, ${(v.camera.fov * 180 / Math.PI).toFixed(0)}°`;
     el.innerHTML = `
       <div class="rv-head">
-        <input id="rvName" class="rv-name" value="${esc(v.name)}" aria-label="Viewpoint name" title="The viewpoint's name in Navisworks">
+        <label class="rv-name-row" title="The viewpoint's name in Navisworks: click to rename it (or double-click it in the list, or press F2)"><span class="rv-pen" aria-hidden="true">✎</span><input id="rvName" class="rv-name" value="${esc(v.name)}" aria-label="Viewpoint name"></label>
         <label class="rv-folder muted small">Folder <input id="rvFolder" value="${esc(v.folder || '')}" placeholder="none (use / for a folder in a folder)" list="rvFolders"></label>
         <datalist id="rvFolders">${[...new Set(this.views.map((x) => x.folder).filter(Boolean))].map((f) => `<option value="${esc(f)}">`).join('')}</datalist>
         ${v.source ? `<div class="muted small">From ${esc(v.source)}</div>` : ''}
@@ -763,7 +1056,11 @@ export class ReviewScreen {
       ${v.redlines.length ? `<ul class="rv-marks">${v.redlines.map((r, i) => `<li><span class="sw" style="background:${esc(r.color)}"></span>${esc(KIND[r.kind] || r.kind)}${r.text ? `: ${esc(r.text)}` : ''}<button class="rv-x" data-rdel="${i}" title="Delete this markup">×</button></li>`).join('')}</ul>`
         : '<p class="muted pad small">No markups. Pick a tool above the view and draw on it.</p>'}
       <dl class="kv"><dt>Camera</dt><dd>${cam}</dd><dt>Section</dt><dd>${sec}</dd><dt>Made</dt><dd>${date(v.created)}</dd></dl>`;
-    el.querySelector('#rvName').onchange = (e) => { v.name = e.target.value.trim() || v.name; this.save(); this.renderList(); };
+    el.querySelector('#rvName').onchange = (e) => { v.name = e.target.value.trim() || v.name; e.target.value = v.name; this.save(); this.renderList(); };
+    el.querySelector('#rvName').onkeydown = (e) => {
+      if (e.key === 'Enter') e.target.blur();
+      else if (e.key === 'Escape') { e.target.value = v.name; e.target.blur(); }
+    };
     el.querySelector('#rvFolder').onchange = (e) => {
       v.folder = e.target.value.split('/').map((x) => x.trim()).filter(Boolean).join(' / ');
       this.save(); this.renderList();
@@ -870,7 +1167,10 @@ export class ReviewScreen {
         return;
       }
       const v = e.target.closest('[data-view]');
-      if (v) this.open(v.dataset.view, false);
+      if (!v || e.target.closest('input')) return;
+      // double-click a viewpoint, or press F2, to rename it in the list (the first click has drawn the list
+      // again, so the second lands on a new row: a dblclick event would not)
+      if (e.detail === 2) this.rename(v.dataset.view); else if (e.detail < 2) this.open(v.dataset.view, false);
     };
     $('rvNew').onclick = () => { const v = this.saveNew(); this.toast(`Saved as "${v.name}"`); };
     $('rvExport').onclick = () => this.exportXml(false);
@@ -884,6 +1184,27 @@ export class ReviewScreen {
 
     // tools
     for (const b of document.querySelectorAll('#rvTools [data-tool]')) b.onclick = () => this.setTool(b.dataset.tool || null);
+
+    // the selection tree and properties
+    $('rvTreeHead').onclick = () => this.showTree(!this.treeOpen);
+    if (localStorage.getItem('reviewTree') === '1') this.showTree(true);
+    for (const b of document.querySelectorAll('#rvTreeBox [data-vis]')) b.onclick = () => this.tree.apply(b.dataset.vis);
+    $('rvPropsClose').onclick = () => { $('rvProps').hidden = true; };
+    $('rvPropsMini').onclick = () => {
+      const mini = $('rvProps').classList.toggle('mini');
+      $('rvPropsMini').textContent = mini ? '+' : '–';
+      $('rvPropsMini').title = mini ? 'Show the properties again' : 'Make this panel small';
+    };
+    $('rvProps').addEventListener('input', (e) => {
+      if (e.target.id !== 'rvPropFilter' || !this.propsData) return;
+      this.propFilter = e.target.value;
+      $('rvPropList').innerHTML = propsHtml(this.propsData.properties || [], this.propFilter);
+    });
+    $('rvProps').addEventListener('click', async (e) => {
+      const b = e.target.closest('button.copy');
+      if (!b) return;
+      try { await navigator.clipboard.writeText(b.dataset.copy); this.toast(`${b.dataset.what} ${b.dataset.copy} copied`); } catch { this.toast('Could not copy; select the text and press Ctrl+C'); }
+    });
     $('rvColors').innerHTML = COLORS.map(([c, n], i) => `<button class="swatch" data-color="${c}" style="background:${c}" title="${n}" aria-pressed="${i === 0}"></button>`).join('');
     $('rvColors').onclick = (e) => {
       const b = e.target.closest('[data-color]');
@@ -907,6 +1228,26 @@ export class ReviewScreen {
     // section
     for (const b of document.querySelectorAll('[data-sec]')) b.onclick = () => this.setSectionMode(b.dataset.sec);
     $('rvSecClose').onclick = () => { this.sec.panel = false; this.stopPicking(); this.applySection(false); this.renderSectionUi(); };
+    $('rvSecMini').onclick = () => { this.secMini = !this.secMini; localStorage.setItem('reviewSecMini', this.secMini ? '1' : ''); this.renderSectionUi(); };
+    this.secMini = localStorage.getItem('reviewSecMini') === '1';
+    $('rvBringHere').onclick = () => {
+      if (!this.viewer?.bringGizmo()) this.toast('Turn a plane on first.');
+    };
+    $('rvSecMiniRow').onclick = (e) => {
+      const t = e.target.closest('[data-slot]');
+      if (t) { $('rvPlaneTabs').querySelector(`[data-slot="${t.dataset.slot}"]`)?.click(); return; }
+      const g = e.target.closest('[data-gz]');
+      if (g) { this.sec.gizmo = g.dataset.gz; this.updateGizmo(); this.renderSectionUi(); }
+    };
+    for (const b of document.querySelectorAll('[data-handles]')) {
+      b.onclick = (e) => { e.preventDefault(); Viewer3D.handleStyle = b.dataset.handles; this.renderSectionUi(); };
+    }
+    $('rvBoxAlign').onclick = () => { if (this.sec.box) this.startPicking(); };
+    $('rvBoxSquare').onclick = () => {
+      if (!this.sec.box?.rot) return;
+      this.sec.box = squareBox(this.sec.box);
+      this.sectionChanged(true, true);
+    };
     $('rvPlaneTabs').onclick = (e) => {
       const b = e.target.closest('[data-slot]');
       if (!b) return;
@@ -1012,6 +1353,10 @@ export class ReviewScreen {
     if (e.key === 'Escape') {
       if (this.picking) { this.stopPicking(); return true; }
       if (this.pad?.tool) { this.setTool(null); return true; }
+      if (this.viewer?.selectMode) {
+        if (this.tree.clearSelection()) { $('rvProps').hidden = true; this.selectionChanged(); } else this.setTool(null);
+        return true;
+      }
       return false;
     }
     if (e.key === 'ArrowDown') { e.preventDefault(); this.move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); this.move(-1); } else if (k === 'v') this.backToSaved();
@@ -1020,6 +1365,7 @@ export class ReviewScreen {
     else if (k === 'b') this.setSectionMode(this.sec.mode === 'box' ? 'off' : 'box');
     else if (k === 'm') { $('rvShowMarkups').checked = !$('rvShowMarkups').checked; this.drawOverlay(); }
     else if (k === 'n') { const v = this.saveNew(); this.toast(`Saved as "${v.name}"`); }
+    else if (e.key === 'F2' && this.current) this.rename(this.current.id);
     else return false;
     return true;
   }

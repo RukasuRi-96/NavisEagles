@@ -129,7 +129,10 @@ public class ReviewTests
         Assert.Equal("Agreed, raise it.", b.Comments[1].Body);
         Assert.Equal(new DateTime(2026, 12, 15, 16, 2, 0), b.Comments[1].Time);
         Assert.Equal(["cloud", "arrow", "text", "line", "line", "line"], b.Redlines.Select(r => r.Kind));
-        Assert.Equal(a.Redlines[0].Points, b.Redlines[0].Points);
+        // the cloud's box goes out as the arcs Navisworks draws
+        var arcs = Clouds.Arcs(a.Redlines[0].Points);
+        Assert.Equal(arcs.Length, b.Redlines[0].Points.Length);
+        for (int i = 0; i < arcs.Length; i++) Assert.Equal(arcs[i], b.Redlines[0].Points[i], 6);
         Assert.Equal("#1565c0", b.Redlines[1].Color);
         Assert.Equal(a.Redlines[2].Text, b.Redlines[2].Text);
     }
@@ -230,5 +233,101 @@ public class ReviewTests
         {
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
+    }
+
+    [Fact]
+    public void CloudIsArcsRoundTheBoxBulgingOutwards()
+    {
+        double[] box = [-0.1, -0.1, 0.1, -0.1, 0.1, 0.1, -0.1, 0.1];
+        Assert.True(Clouds.IsBox(box));
+        var p = Clouds.Arcs(box);
+        Assert.Equal(16 * 4, p.Length);   // 16 arcs: a corner and a bulge point each
+        Assert.False(Clouds.IsBox(p));
+        int n = p.Length / 4;
+        for (int i = 0; i < n; i++)
+        {
+            double ax = p[4 * i], ay = p[4 * i + 1], mx = p[4 * i + 2], my = p[4 * i + 3];
+            double bx = p[(4 * i + 4) % p.Length], by = p[(4 * i + 5) % p.Length];
+            // the bulge point is as far from both corners (on the arc's middle), and outside the box
+            Assert.Equal(double.Hypot(mx - ax, my - ay), double.Hypot(mx - bx, my - by), 9);
+            Assert.True(Math.Max(Math.Abs(mx), Math.Abs(my)) > 0.1 + 1e-9);
+            // corners lie on the box's outline
+            Assert.Equal(0.1, Math.Max(Math.Abs(ax), Math.Abs(ay)), 9);
+        }
+        // drawn the other way round, the arcs still bulge outwards
+        double[] back = [-0.1, 0.1, 0.1, 0.1, 0.1, -0.1, -0.1, -0.1];
+        var q = Clouds.Arcs(back);
+        for (int i = 0; i < q.Length / 4; i++) Assert.True(Math.Max(Math.Abs(q[4 * i + 2]), Math.Abs(q[4 * i + 3])) > 0.1 + 1e-9);
+    }
+
+    [Fact]
+    public void ReviewOfAnEarlierVersionHasItsCloudsMadeArcs()
+    {
+        var f = new ReviewFile { Version = 1, Views = [Sample()] };
+        var arrow = f.Views[0].Redlines[1].Points.ToArray();
+        f.Upgrade();
+        Assert.Equal(2, f.Version);
+        Assert.Equal(64, f.Views[0].Redlines[0].Points.Length);
+        Assert.Equal(arrow, f.Views[0].Redlines[1].Points);   // other markups are left as they are
+        // a review of this version is not changed again
+        var again = f.Views[0].Redlines[0].Points.ToArray();
+        f.Upgrade();
+        Assert.Equal(again, f.Views[0].Redlines[0].Points);
+    }
+
+    [Fact]
+    public void TurnedBoxGoesToNavisworksAndBack()
+    {
+        double h = Math.PI / 12;   // 30 degrees about the vertical
+        double[] q = [0, 0, Math.Sin(h), Math.Cos(h)];
+        double[] min = [1, 2, 3], max = [5, 4, 9];
+        var (nmin, nmax, nq) = TurnedBox.ToNavisworks(min, max, q);
+        // Navisworks' box has the same size, centred where the turned box's centre is
+        var c = TurnedBox.Rotate(q, [3, 3, 6]);
+        for (int k = 0; k < 3; k++)
+        {
+            Assert.Equal(max[k] - min[k], nmax[k] - nmin[k], 9);
+            Assert.Equal(c[k], (nmin[k] + nmax[k]) / 2, 9);
+        }
+        var (bmin, bmax, bq) = TurnedBox.FromNavisworks(nmin, nmax, nq);
+        for (int k = 0; k < 3; k++) { Assert.Equal(min[k], bmin[k], 9); Assert.Equal(max[k], bmax[k], 9); }
+        Assert.NotNull(bq);
+        for (int k = 0; k < 4; k++) Assert.Equal(q[k], bq![k], 9);
+
+        // what it spans along the model's axes holds every corner, and is wider than the box itself
+        var (lo, hi) = TurnedBox.Extent(min, max, q);
+        foreach (var x in new[] { min[0], max[0] })
+        foreach (var y in new[] { min[1], max[1] })
+        {
+            var p = TurnedBox.Rotate(q, [x, y, 3]);
+            Assert.InRange(p[0], lo[0] - 1e-9, hi[0] + 1e-9);
+            Assert.InRange(p[1], lo[1] - 1e-9, hi[1] + 1e-9);
+        }
+        Assert.Equal(4 * Math.Cos(2 * h) + 2 * Math.Sin(2 * h), hi[0] - lo[0], 9);
+
+        // a box that is not turned is the same either way
+        Assert.False(TurnedBox.IsTurned([0, 0, 0, 1]));
+        Assert.False(TurnedBox.IsTurned([0, 0, 0, 0]));
+        Assert.False(TurnedBox.IsTurned(null));
+        var (smin, smax, sq) = TurnedBox.FromNavisworks(min, max, [0, 0, 0, 1]);
+        Assert.Equal(min, smin);
+        Assert.Equal(max, smax);
+        Assert.Null(sq);
+    }
+
+    [Fact]
+    public void TurnedSectionBoxIsWrittenWithItsRotationAndReadBack()
+    {
+        double h = Math.PI / 8;
+        var v = Sample();
+        v.Section = new ReviewSection { Mode = "box", BoxMin = [1, 2, 3], BoxMax = [5, 4, 9], BoxRotation = [Math.Sin(h), 0, 0, Math.Cos(h)] };
+        var xml = NavisXml.Write([v], 1, "Block 2.nwd");
+        var q = XDocument.Parse(Encoding.UTF8.GetString(xml)).Descendants("box-rotation").Single().Descendants("quaternion").Single();
+        Assert.Equal(Math.Sin(h), (double)q.Attribute("a")!, 6);
+        Assert.Equal(Math.Cos(h), (double)q.Attribute("d")!, 6);
+        var b = Assert.Single(NavisXml.Read(xml, 1)).Section!;
+        Assert.Equal("box", b.Mode);
+        for (int k = 0; k < 3; k++) { Assert.Equal(v.Section.BoxMin[k], b.BoxMin![k], 5); Assert.Equal(v.Section.BoxMax[k], b.BoxMax![k], 5); }
+        Assert.Equal(Math.Sin(h), b.BoxRotation![0], 6);
     }
 }

@@ -11,8 +11,64 @@ namespace NavisEagles.Nwd.Review;
 /// </summary>
 public sealed class ReviewFile
 {
-    public int Version { get; set; } = 1;
+    /// <summary>2 from 0.9.0: clouds are kept as Navisworks keeps them (see <see cref="Clouds"/>).</summary>
+    public int Version { get; set; } = 2;
     public List<ReviewView> Views { get; set; } = new();
+
+    /// <summary>Brings a review saved by an earlier version up to date.</summary>
+    public ReviewFile Upgrade()
+    {
+        if (Version < 2)
+            foreach (var r in Views.SelectMany(v => v.Redlines))
+                if (r.Kind == "cloud" && Clouds.IsBox(r.Points)) r.Points = Clouds.Arcs(r.Points);
+        Version = Math.Max(Version, 2);
+        return this;
+    }
+}
+
+/// <summary>
+/// Revision clouds as Navisworks keeps them: corner and bulge points taking turns, each arc running from
+/// one corner through the next bulge point to the corner after it, the last arc closing the outline.
+/// Versions 0.8.x kept only the four corners of the box dragged, which Navisworks drew as two large arcs.
+/// </summary>
+public static class Clouds
+{
+    /// <summary>Four corners of a box lined up with the view, as 0.8.x saved a cloud.</summary>
+    public static bool IsBox(double[] p) =>
+        p.Length == 8 && p[1] == p[3] && p[2] == p[4] && p[5] == p[7] && p[6] == p[0] && p[0] != p[2] && p[1] != p[5];
+
+    /// <summary>Corner and bulge points round a closed outline: about 16 arcs, each bulging outwards by half its width.</summary>
+    public static double[] Arcs(double[] outline)
+    {
+        int n = outline.Length / 2;
+        if (n < 2) return (double[])outline.Clone();
+        double area = 0, perimeter = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            area += outline[2 * i] * outline[2 * j + 1] - outline[2 * j] * outline[2 * i + 1];
+            perimeter += double.Hypot(outline[2 * j] - outline[2 * i], outline[2 * j + 1] - outline[2 * i + 1]);
+        }
+        if (perimeter <= 0) return (double[])outline.Clone();
+        double target = perimeter / 16, turn = area >= 0 ? 1 : -1;
+        var o = new List<double>();
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            double ax = outline[2 * i], ay = outline[2 * i + 1], bx = outline[2 * j], by = outline[2 * j + 1];
+            double len = double.Hypot(bx - ax, by - ay);
+            if (len <= perimeter * 1e-9) continue;
+            int m = Math.Max(1, (int)Math.Round(len / target, MidpointRounding.AwayFromZero));
+            double ux = (bx - ax) / len, uy = (by - ay) / len, nx = uy * turn, ny = -ux * turn, bulge = len / m / 2;
+            for (int k = 0; k < m; k++)
+            {
+                o.Add(ax + (bx - ax) * k / m); o.Add(ay + (by - ay) * k / m);
+                double t = (k + 0.5) / m;
+                o.Add(ax + (bx - ax) * t + nx * bulge); o.Add(ay + (by - ay) * t + ny * bulge);
+            }
+        }
+        return o.ToArray();
+    }
 }
 
 public sealed class ReviewView
@@ -52,8 +108,11 @@ public sealed class ReviewSection
     /// <summary>"planes" or "box".</summary>
     public string Mode { get; set; } = "planes";
     public List<ReviewPlane> Planes { get; set; } = new();
+    /// <summary>The box: its least and greatest corner along its own axes (the model's, unless turned).</summary>
     public double[]? BoxMin { get; set; }
     public double[]? BoxMax { get; set; }
+    /// <summary>A box turned to lie on a surface: the rotation (quaternion x, y, z, w) from the model's axes to its own; null when not turned.</summary>
+    public double[]? BoxRotation { get; set; }
 }
 
 public sealed class ReviewPlane
@@ -121,7 +180,11 @@ public sealed class ReviewStore(string? folder)
             }
         }
         if (bytes == null) return new ReviewFile();
-        try { return JsonSerializer.Deserialize<ReviewFile>(bytes, Api.ViewerApi.JsonOptions) ?? new ReviewFile(); }
+        try
+        {
+            var r = JsonSerializer.Deserialize<ReviewFile>(bytes, Api.ViewerApi.JsonOptions);
+            return r == null ? new ReviewFile() : r.Upgrade();
+        }
         catch (JsonException) { return new ReviewFile(); }
     }
 

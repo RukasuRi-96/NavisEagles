@@ -6,6 +6,10 @@
     <RootNamespace>NavisEagles.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- compact the heap rather than keep freed memory: large models allocate big blocks while loading -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\NavisEagles.Nwd\NavisEagles.Nwd.csproj" />
   </ItemGroup>
 </Project>

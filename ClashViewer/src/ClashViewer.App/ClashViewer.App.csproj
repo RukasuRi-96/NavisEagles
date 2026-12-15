@@ -15,6 +15,10 @@
     <NoWarn>$(NoWarn);MSB3277</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <!-- compact the heap rather than keep freed memory: large models allocate big blocks while loading -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <ProjectReference Include="..\NavisEagles.Nwd\NavisEagles.Nwd.csproj" />
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
