@@ -253,6 +253,26 @@ public sealed class Reader
         pos += (n + 3) & ~3;
     }
 
+    /// <summary>
+    /// Skips one image file of a material definition (class 0xb9): its path, then a u32. 0: only the path is
+    /// kept, and another u32 follows. 1: the image itself is embedded: a source name ("navis"), its file type
+    /// ("png"), its size as an aligned u64, the bytes, then padding to 4 (no second u32).
+    /// </summary>
+    public void SkipMaterialImage()
+    {
+        SkipStr();
+        long at = pos;
+        uint embedded = U32();
+        if (embedded == 0) { U32(); return; }
+        if (embedded != 1) throw new InvalidDataException($"Unknown material image kind {embedded} at 0x{at:x}.");
+        SkipStr();
+        SkipStr();
+        ulong n = U64();
+        if (n > (ulong)Math.Max(0, section.Length - pos)) throw new InvalidDataException($"Material image of {n} bytes at 0x{at:x} runs past the end.");
+        pos += (long)n;
+        Align4();
+    }
+
     public double[] F64s(int n)
     {
         var v = new double[n];

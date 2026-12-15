@@ -66,6 +66,8 @@ public sealed class ClashComparer
 
     readonly ConcurrentDictionary<int, CompareResult> results = new();
     readonly ConcurrentDictionary<int, (int Node, string Why)> afterNode = new();
+    // items deleted and drawn again in the newer model (a new element ID): clash report's node → the new element ID
+    readonly ConcurrentDictionary<int, string> redrawn = new();
     readonly ConcurrentDictionary<(NwdDocument, int), double[]?> boxes = new();
     int done;
 
@@ -103,11 +105,21 @@ public sealed class ClashComparer
         }
         Align(all);
         cancel.ThrowIfCancellationRequested();
+        FindRedrawn(all.SelectMany(r => new[] { r.Item1.Node, r.Item2.Node }).Distinct(), cancel);
         var options = new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
         Parallel.ForEach(all, options, r =>
         {
             CompareResult c;
-            try { c = Check(r); }
+            try
+            {
+                c = Check(r);
+                // say when an item was found again only as a new element drawn in its place
+                var again = new[] { r.Item1.Node, r.Item2.Node }.Select((n, k) => (K: k + 1, Id: redrawn.GetValueOrDefault(n))).Where(x => x.Id != null).ToList();
+                if (again.Count == 1)
+                    c.Note += $" Item {again[0].K} was deleted and drawn again nearby in the newer model, as element {again[0].Id}: the new one is checked.";
+                else if (again.Count == 2)
+                    c.Note += $" Both items were deleted and drawn again nearby in the newer model, as elements {again[0].Id} and {again[1].Id}: the new ones are checked.";
+            }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 c = new CompareResult { ClashId = r.Id, Status = CompareStatus.NotChecked, Note = $"Could not be checked ({e.Message.TrimEnd('.')})." };
@@ -127,6 +139,69 @@ public sealed class ClashComparer
         int found = Matcher.Find(info.Model, info.ElementId);
         return found < 0 ? (-1, "deleted") : (found, "");
     });
+
+    /// <summary>
+    /// Items whose element ID is gone from the newer model may have been deleted and drawn again in Revit, with a
+    /// new element ID: such an item is taken to be the new element when exactly one object in the newer copy of
+    /// its model has the same name, about the same size (within 15 % or 30 mm on each side), stands
+    /// within half a metre (or half its size) of where the item was, and is an element the clash report's model
+    /// does not have. Needs the files lined up first.
+    /// </summary>
+    void FindRedrawn(IEnumerable<int> beforeNodes, CancellationToken cancel)
+    {
+        var gone = beforeNodes.Where(n => Find(n).Why == "deleted").ToList();
+        if (gone.Count == 0 || After.Fragments == null || Before.Fragments == null) return;
+        var reportModels = new ModelMatcher(Before);
+        var taken = new HashSet<int>();
+        foreach (int n in gone)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var info = Before.Item(n);
+            var bb = Box(Before, n);
+            int part = Matcher.ModelFile(info.Model);
+            if (bb == null || part < 0) continue;
+            double ua = After.UnitsPerMetre;
+            double[] want = [Scale * bb[0] + Offset[0], Scale * bb[1] + Offset[1], Scale * bb[2] + Offset[2],
+                             Scale * bb[3] + Offset[0], Scale * bb[4] + Offset[1], Scale * bb[5] + Offset[2]];
+            double big = Math.Max(want[3] - want[0], Math.Max(want[4] - want[1], want[5] - want[2]));
+            double reach = Math.Max(0.5 * ua, 0.5 * big);
+            var found = new List<(double D, int Node, string Id)>();
+            int end = After.Tree.SubtreeEnd(part);
+            for (int a = part + 1; a < end; a++)
+            {
+                if (After.Tree.Name(a) != info.Name) continue;
+                var ab = Box(After, a);
+                if (ab == null) continue;
+                bool same = true;
+                double d2 = 0;
+                for (int k = 0; k < 3 && same; k++)
+                {
+                    double sw = want[3 + k] - want[k], sa = ab[3 + k] - ab[k];
+                    same = Math.Abs(sa - sw) <= Math.Max(0.03 * ua, 0.15 * sw);
+                    double dc = (ab[k] + ab[3 + k] - want[k] - want[3 + k]) / 2;
+                    d2 += dc * dc;
+                }
+                double d = Math.Sqrt(d2);
+                if (!same || d > reach) continue;
+                string id = ModelMatcher.ElementIdOf(After, a);
+                // the object of the element itself, not its parts below it (which carry the type's ID)
+                if (id.Length == 0 || Matcher.Find(info.Model, id) != a) continue;
+                if (reportModels.Find(info.Model, id) >= 0) continue;   // an element that was there already
+                found.Add((d, a, id));
+                a = After.Tree.SubtreeEnd(a) - 1;
+            }
+            if (found.Count == 0) continue;
+            found.Sort((x, y) => x.D.CompareTo(y.D));
+            // two new elements about as near: no telling which one replaced the item
+            if (found.Count > 1 && found[1].D - found[0].D < 0.05 * ua) continue;
+            if (!taken.Add(found[0].Node)) continue;
+            afterNode[n] = (found[0].Node, "");
+            redrawn[n] = found[0].Id;
+        }
+    }
+
+    /// <summary>The new element ID of an item deleted and drawn again in the newer model, or null.</summary>
+    public string? RedrawnAs(int beforeNode) => redrawn.TryGetValue(beforeNode, out var id) ? id : null;
 
     void Align(List<ClashResult> all)
     {
@@ -243,6 +318,9 @@ public sealed class ClashComparer
         var nb1 = ToBefore(ab1); var nb2 = ToBefore(ab2);   // newer boxes, in the clash report's coordinates
         c.Change1 = Change(bb1, nb1, ub);
         c.Change2 = Change(bb2, nb2, ub);
+        // an item drawn again counts as changed, even when the new one is just where the old one was
+        if (redrawn.TryGetValue(r.Item1.Node, out var new1)) c.Change1 = $"drawn again as element {new1}{(c.Change1.Length > 0 ? ", " + c.Change1 : "")}";
+        if (redrawn.TryGetValue(r.Item2.Node, out var new2)) c.Change2 = $"drawn again as element {new2}{(c.Change2.Length > 0 ? ", " + c.Change2 : "")}";
 
         double tol = r.Test.Tolerance, was = Math.Abs(r.Distance);
         // neither item changed: the clash is the one Navisworks found, whatever this program makes of the shapes

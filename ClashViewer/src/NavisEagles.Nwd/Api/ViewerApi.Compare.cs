@@ -180,7 +180,9 @@ public sealed partial class ViewerApi
                 var q = JsonSerializer.Deserialize<SceneRequest>(body ?? [], JsonOptions) ?? new SceneRequest();
                 if (q.Position is not { Length: 3 } || q.Direction is not { Length: 3 } || q.Up is not { Length: 3 })
                     return ApiResponse.Error(400, "Camera missing.");
-                if (a.Geometry == null) return ApiResponse.Error(409, "The newer file has no geometry to show.");
+                if (a.Geometry == null)
+                    return ApiResponse.Error(409, a.Warnings.FirstOrDefault(w => w.StartsWith("The geometry", StringComparison.Ordinal) || w.Contains("3D model", StringComparison.Ordinal))
+                        ?? "The newer file has no geometry to show.");
                 var ids = (q.Clashes ?? []).Append(q.Clash ?? -1).Where(i => i >= 0).ToHashSet();
                 var shown = cmp.Before.Clashes.AllResults.Where(r => ids.Contains(r.Id)).ToList();
                 int[]? i1 = null, i2 = null;
@@ -245,6 +247,7 @@ public sealed partial class ViewerApi
                 warning = cmp?.Warning,
                 aligned = cmp?.AlignedItems ?? 0, alignmentItems = cmp?.AlignmentItems ?? 0,
                 superseded = cmp?.Matcher.Superseded.Count ?? 0,
+                warnings = after?.Warnings ?? [],
                 unitsPerMetre = after?.UnitsPerMetre ?? 1,
             });
         }

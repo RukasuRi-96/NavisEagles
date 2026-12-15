@@ -7,7 +7,7 @@ async function check(r) {
   if (r.ok) return r;
   let msg = r.statusText;
   try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
-  throw new Error(msg);
+  throw Object.assign(new Error(msg), { status: r.status });
 }
 
 export async function getJson(path) {

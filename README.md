@@ -70,6 +70,8 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 | **Not checked** | An item couldn't be found in the newer file (for example, a model it isn't in), or has no shape to compare. The details say why. |
 
 - Items are found in the newer file by their model file's name and their Revit Element ID, so the newer models must come from the same Revit files.
+  An item deleted in Revit and drawn again nearby (same name and size, a new Element ID) is found as the new element; the details say so.
+- The newer file can be the clash report's NWD with updated NWC models appended to it: the copy of a model appended last is used, and the older copy is left out.
 - Click a clash: the left view shows the report's file, the right view the newer one, both with the two items in red and green and the same camera. Orbit, zoom, pan, fly and the section box act on both.
   *See-through*, *Red / green*, *Around* and the Navisworks view (**V**) work in both.
 - Click a heading (a clash group, or *Group by: Now* and then *Resolved*) to see all its clashes in both views at once.

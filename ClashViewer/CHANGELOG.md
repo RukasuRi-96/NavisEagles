@@ -4,6 +4,15 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.7.1
+
+### Opens NWDs with newer models appended
+- Fixes newer files that opened with no 3D model ("The newer file has no geometry to show") and whose selection tree stopped part-way. This happened when NWC models exported in 2026 were appended to an NWD: their materials can carry their texture pictures inside the file, which this version reads past.
+
+### Compare
+- An item deleted in Revit and drawn again nearby (same name and size, new Element ID) is now found as the new element and the clash is checked against it, instead of being listed as *Deleted*. The details say so, e.g. "Item 2 drawn again as element 1234567, moved 130 mm".
+- What could not be read in the newer file is shown as a **⚠ note** beside its name in the Compare bar, as for the clash report's file.
+
 ## 0.7.0
 
 ### Compare: are the clashes fixed in the newer model?

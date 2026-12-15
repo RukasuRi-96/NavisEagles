@@ -19,6 +19,8 @@ public class FormatTests
         public W U64(ulong v) { Align8(); s.Write(BitConverter.GetBytes(v)); return this; }
         public W F32(params float[] v) { foreach (var f in v) s.Write(BitConverter.GetBytes(f)); return this; }
         public W Bytes(int n) { s.Write(new byte[n]); return this; }
+        public W Raw(byte[] b) { s.Write(b); return this; }
+        public W Align4() { while (s.Length % 4 != 0) s.WriteByte(0); return this; }
         public W Guid() { s.Write(System.Guid.NewGuid().ToByteArray()); return this; }
         public W Str(string t)
         {
@@ -470,5 +472,53 @@ public class FormatTests
         Assert.Equal(0xff8000, f.Color[1]);
         Assert.Equal(0.25f, f.Transparency[1]);
         Assert.Equal(99.0, f.Box[6]);
+    }
+
+    /// <summary>A material image file kept as a path only, or embedded in the file (an odd number of bytes).</summary>
+    static W Image(W w, string path, int embeddedBytes)
+    {
+        w.Str(path);
+        if (embeddedBytes == 0) return w.U32(0).U32(0);
+        var png = new byte[embeddedBytes];
+        new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' }.CopyTo(png, 0);
+        return w.U32(1).Str("navis").Str("png").U64((ulong)embeddedBytes).Raw(png).Align4();
+    }
+
+    [Fact]
+    public void SkipsMaterialImagesKeptAsPathsOrEmbedded()
+    {
+        var w = new W();
+        Image(w, @"maps\unifiedbitmap\unifiedbitmap.png", 0);
+        Image(w, @"C:\Temp\Metal.Galvanized.png", 83);
+        Image(w, @"1\mats\woods.jpg", 0);
+        w.U32(0xabcd);
+        var r = new Reader(new Section(w.Done()), 0);
+        for (int k = 0; k < 3; k++) r.SkipMaterialImage();
+        Assert.Equal(0xabcdu, r.U32());
+    }
+
+    [Fact]
+    public void ReadsAppearancesWithEmbeddedImagesAndFlag0x40()
+    {
+        // models appended in 2026: appearance flags 0x61 (0x40 adds a u32 after the material definition),
+        // and a material definition whose texture image is stored in the file
+        var w = new W().U32(2);
+        foreach (var (id, node, extra) in new[] { (10u, 0u, 1u), (20u, 1u, 0u) })
+        {
+            w.U32(id).U32(0x0d).F64(0).U32(0).U32(1).U32(0).U32(node + 1)
+                .U32(id + 1).U32(0x0e).F64(100, 200, 300)
+                .U32(id + 2).U32(0x37).U32(0x61)
+                .U32(id + 3).U32(0x36).F32(0, 0, 0, 1f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0.25f).U32(0)
+                .U32(id + 4).U32(0xb9).Str("{\"name\":\"Galvanized\"}").I32(-1).U32(2);
+            Image(w, @"C:\Temp\thumb.png", 0);
+            Image(w, @"C:\Temp\Metal.Galvanized.png", 101 + (int)id);
+            w.U32(extra);
+            w.U32(id + 5).U32(0x5d).F32(-1, -1, -1, 1, 1, 1).Align8().Bytes(32).U32(node + 1);
+        }
+        var f = Fragments.Parse(w.Done(), 2);
+        Assert.Equal(2, f.Count);
+        Assert.Equal((0, 1), (f.Node[0], f.Node[1]));
+        Assert.Equal((0, 1), (f.Geometry[0], f.Geometry[1]));
+        Assert.Equal(0xff8000, f.Color[1]);
     }
 }

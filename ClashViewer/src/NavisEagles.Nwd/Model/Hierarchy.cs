@@ -297,7 +297,7 @@ public sealed class Hierarchy
 
     /// <summary>
     /// A pointer to a material definition (class 0xb9, as in the geometry placement): JSON text, then
-    /// either a u32 (older files) or -1 and a list of the image files it uses.
+    /// either a u32 (older files) or -1 and a list of the image files it uses (some embedded in the file).
     /// </summary>
     void MaterialDefinition()
     {
@@ -315,7 +315,7 @@ public sealed class Hierarchy
             r.U32();
             uint files = r.U32();
             if (files > 10_000) throw new InvalidDataException($"{files} material images at 0x{r.Pos - 4:x}.");
-            for (int k = 0; k < files; k++) { r.SkipStr(); r.U32(); r.U32(); }
+            for (int k = 0; k < files; k++) r.SkipMaterialImage();
         }
         objs[a] = cls;
     }

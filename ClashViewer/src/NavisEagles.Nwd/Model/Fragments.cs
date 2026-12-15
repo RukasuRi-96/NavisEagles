@@ -170,18 +170,19 @@ public sealed class Fragments
             }
             case 0x37:
             {
-                // flags 1, 9, 0x19, 0x21 and 0x29 seen; 0x20 is set on models published from Autodesk Docs
+                // flags 1, 9, 0x19, 0x21, 0x29 and 0x61 seen; 0x20 is set on models published from Autodesk Docs
                 uint flags = r.U32();
                 var mat = Ptr();
                 if ((flags & 0x20) != 0) Ptr();   // then their material definition (0xb9) follows
                 if ((flags & 0x08) != 0) r.U32(); // and with 0x08, a u32 (0x1b02)
+                if ((flags & 0x40) != 0) r.U32(); // and with 0x40, a u32 (0 or 1; seen on models appended in 2026)
                 o = mat as MatObj ?? new MatObj(0xbfbfbf, 0);
                 break;
             }
             case 0xb9:
             {
                 // a material definition as JSON text (not used: the colour is in the 0x36 material). Two layouts:
-                // [-1] [JSON] [u32], or [JSON] [-1] [u32 n] and n texture files, each [path] [u32] [u32]
+                // [-1] [JSON] [u32], or [JSON] [-1] [u32 n] and n texture files (see Reader.SkipMaterialImage)
                 if (r.PeekU32() == uint.MaxValue)
                 {
                     r.U32();
@@ -194,7 +195,7 @@ public sealed class Fragments
                     r.U32();
                     uint files = r.U32();
                     if (files > 10000) throw new InvalidDataException($"Material definition with {files} files at 0x{start:x}.");
-                    for (int k = 0; k < files; k++) { r.Str(); r.U32(); r.U32(); }
+                    for (int k = 0; k < files; k++) r.SkipMaterialImage();
                 }
                 o = cls;
                 break;

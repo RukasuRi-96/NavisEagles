@@ -137,9 +137,12 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
 
 - Fragment records: class `0x0d`. Transforms `0x0e` (translation), `0x0f` (translation and rotation), `0x10` (translation, rotation as quaternion x y z w, scale), `0x11` (matrix).
   Appearance `0x37`: `u32 flags`, the material, then (when `flags & 0x20`, on models published from Autodesk Docs) a material definition `0xb9`, then (when `flags & 0x08`) `u32 0x1b02`.
-  Flags 1, 9, 0x19, 0x21 and 0x29 have been seen.
+  Then, when `flags & 0x40`, a `u32` (0 or 1 seen; models appended in 2026).
+  Flags 1, 9, 0x19, 0x21, 0x29 and 0x61 have been seen.
   A material definition is either `[i32 −1] [JSON text] [u32]` or *(appended files)* `[JSON text] [i32 −1] [u32 n]`
-  and n image files, each `[path] [u32] [u32]`.
+  and n image files, each `[path]` and then either `[u32 0] [u32]` (the path only) or `[u32 1]` and the image itself
+  (NWC models exported in 2026): a source name ("navis"), the file type ("png"), the size as an 8-byte-aligned `u64`,
+  the bytes, then padding to 4 bytes (`Reader.SkipMaterialImage`). The selection tree's materials (`0xc8`) use the same layout.
   Materials `0x36` (diffuse colour, transparency). Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, the normals, then a
   face header `(0, n, b, n)` for n faces of b bits each and the face data (`(n × b + 31) / 32` words):

@@ -1377,7 +1377,12 @@ function ensureAfterViewer() {
     }
   };
   afterLoader.onBusy = (b) => { $('afterBusy').hidden = !b; };
-  afterLoader.onError = (e) => { $('afterMsg').textContent = e.message; $('afterMsg').hidden = false; };
+  afterLoader.onError = (e) => {
+    // the newer file was changed or closed a moment ago: catch up with the comparison, which shows it again once ready
+    if (e.status === 409 && !/geometry|3D/.test(e.message)) { pollCompare(); return; }
+    $('afterMsg').textContent = e.message;
+    $('afterMsg').hidden = false;
+  };
   linkViews(viewer, afterViewer);
   bindMarkerPicking(afterViewer, $('canvasAfter'), $('markerTipAfter'));
   bindBoxEvents(afterViewer);
@@ -1468,6 +1473,18 @@ function renderCompareBar() {
     ? `The two files were lined up on ${st.aligned} of the ${st.alignmentItems} clash items found in both.${st.superseded ? ` ${st.superseded} older cop${st.superseded === 1 ? 'y' : 'ies'} of a model in the newer file ${st.superseded === 1 ? 'is' : 'are'} left out.` : ''}`
     : note;
   $('cmpAfterNote').classList.toggle('error-text', st.state === 'error');
+  // what could not be read in the newer file, one click away (as for the clash report's file)
+  const warns = has && st.state !== 'error' ? st.warnings || [] : [];
+  if (warns.length) {
+    const w = document.createElement('button');
+    w.type = 'button';
+    w.className = 'slot-warn';
+    w.textContent = `⚠ ${warns.length === 1 ? '1 note' : `${warns.length} notes`}`;
+    w.title = warns.join('\n');
+    w.onclick = () => toast(warns.join(' '), 15000);
+    $('cmpAfterNote').append(' · ', w);
+    if (state.compare.warnedFile !== st.file) { state.compare.warnedFile = st.file; toast(warns.join(' '), 10000); }
+  }
   $('btnCmpAfter').textContent = has ? 'Change…' : 'Choose newer NWD…';
   $('btnCmpAfter').classList.toggle('primary', !has);
   $('btnCmpClose').hidden = !has;
