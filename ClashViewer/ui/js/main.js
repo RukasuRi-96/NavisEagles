@@ -1,6 +1,6 @@
 import * as api from './api.js';
 import { Viewer3D, parseScene, clashCameras, setFileBackground } from './viewer3d.js';
-import { ViewLoader, sceneStatus } from './loader.js';
+import { ViewLoader, showSceneStatus, bindDetailSelect, detailLevel, DETAIL } from './loader.js';
 import { ViewsScreen } from './views.js';
 import { ReviewScreen } from './review.js';
 import { UpdateDialog } from './update.js';
@@ -202,7 +202,11 @@ function setScreen(name) {
     else if (state.viewMode === 'navis' && state.current) showNavisworksView();
     // the clash was picked while another screen showed (a progress file opened there)
     else if (state.current && state.sceneOf !== state.current) showClashScene();
-    else syncAfter();
+    else {
+      syncAfter();
+      // the view stopped loading while another screen showed (and let go of All objects): it carries on
+      if (state.current && !navLoader.active) navLoader.start();
+    }
   }
   renderLabels();
 }
@@ -826,6 +830,8 @@ function clearSelection() {
 // ---------- the 3D view of one clash ----------
 
 function initViewer() {
+  // one Detail setting for every 3D view
+  for (const s of document.querySelectorAll('select.detail-level')) bindDetailSelect(s);
   viewer = new Viewer3D($('canvas3d'));
   navLoader = new ViewLoader(viewer, 'clash', () => {
     const box = { boxMin: state.box?.min, boxMax: state.box?.max };
@@ -836,7 +842,7 @@ function initViewer() {
   });
   navLoader.onScene = (scene, full) => {
     const n = isMulti() ? `${state.picked.length} clashes together · ` : '';
-    $('viewerStatus').textContent = n + sceneStatus(scene.info);
+    showSceneStatus($('viewerStatus'), scene.info, n);
     if (full && !state.pivotSet && !state.current?.viewpoint && scene.info.focus > 0) { viewer.setPivotDistance(scene.info.focus); state.pivotSet = true; }
   };
   navLoader.onBusy = (b) => { $('viewerBusy').hidden = !b; };
@@ -1006,7 +1012,10 @@ async function showClashScene() {
   const token = ++showClashScene.token;
   $('viewerBusy').hidden = false;
   try {
-    const buf = await api.getBuffer(`/api/results/${d.summary.id}/scene?margin=${$('contextMargin').value}`);
+    // as much of what is around as the Detail setting loads in the other views
+    const level = detailLevel();
+    const more = level === 'all' ? '&all=1' : `&budget=${DETAIL[level]}`;
+    const buf = await api.getBuffer(`/api/results/${d.summary.id}/scene?margin=${$('contextMargin').value}${more}`);
     if (token !== showClashScene.token || state.current !== d || state.viewMode !== 'clash') return;
     const scene = parseScene(buf);
     viewer.clear();
@@ -1020,6 +1029,8 @@ async function showClashScene() {
     takePendingCamera();
     syncAfter();
     if (!scene.batches.some((b) => b.role !== 0)) { $('viewerMsg').textContent = 'The geometry of these two items could not be found in the file.'; $('viewerMsg').hidden = false; }
+    // the nearest objects fill the close-up first: say so when some around the clash did not fit
+    if (scene.info.shown < scene.info.inView) showSceneStatus($('viewerStatus'), { ...scene.info, near: true });
   } catch (e) {
     if (token === showClashScene.token) { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; }
   } finally {
@@ -1472,7 +1483,7 @@ function ensureAfterViewer() {
   afterViewer.historyBar.hidden = true;   // so does going back to an earlier view
   afterLoader = new ViewLoader(afterViewer, 'after', afterRequest, '/api/compare/scene');
   afterLoader.onScene = (scene) => {
-    $('afterStatus').textContent = sceneStatus(scene.info);
+    showSceneStatus($('afterStatus'), scene.info);
     $('afterMsg').hidden = true;
     // the clash items (role 1 and 2) among the objects drawn
     if (!isMulti() && state.current && !scene.objects.role.some((r) => r !== 0) && afterMissing()) {
@@ -2169,6 +2180,8 @@ function bind() {
   };
   $('highlightItems').onchange = applyViewOptions;
   $('contextMargin').onchange = () => { if (state.current && state.viewMode === 'clash' && !isMulti()) showClashScene(); };
+  // the close-up of one clash is not loaded by a ViewLoader: it follows the Detail setting here
+  window.addEventListener('detailchange', () => { if (onClashScreen() && state.current && state.viewMode === 'clash' && !isMulti()) showClashScene(); });
   $('sectionBox').value = store.get('sectionBox', '0');
   $('sectionBox').onchange = () => {
     store.set('sectionBox', $('sectionBox').value);

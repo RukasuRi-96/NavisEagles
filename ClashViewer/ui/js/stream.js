@@ -75,7 +75,7 @@ export function parseStream(buf, cache) {
   const dv = new DataView(buf);
   const n = dv.getUint32(4, true);
   const origin = [dv.getFloat64(8, true), dv.getFloat64(16, true), dv.getFloat64(24, true)];
-  const info = { focus: dv.getFloat64(32, true), shown: dv.getInt32(40, true), inView: dv.getInt32(44, true), triangles: dv.getInt32(48, true) };
+  const info = { focus: dv.getFloat64(32, true), shown: dv.getInt32(40, true), inView: dv.getInt32(44, true), triangles: dv.getInt32(48, true), drawn: dv.getInt32(56, true) };
   const shapeCount = dv.getUint32(52, true);
   const stamp = dv.getUint32(60, true);
   if (cache.stamp !== null && cache.stamp !== stamp) { cache.clear(); cache.stamp = stamp; return null; }

@@ -41,6 +41,13 @@ public sealed class ViewRequest
     public int Budget { get; init; } = 1_500_000;
     /// <summary>Smallest object to send, as a fraction of the view height.</summary>
     public double MinSize { get; init; } = 0.003;
+    /// <summary>
+    /// Fragments the view already draws (bit f set): they are not sent again, but count as in view. With this, a view
+    /// that shows every object loads them a page (<see cref="Budget"/> triangles) at a time.
+    /// </summary>
+    public byte[]? Skip { get; init; }
+    /// <summary>Send only the objects selected in the selection tree, to draw over a view that already shows them.</summary>
+    public bool SelectedOnly { get; init; }
     /// <summary>Point that positions are given relative to; the camera position when not set.</summary>
     public double[]? Origin { get; init; }
     /// <summary>Fragments to leave out (true), for example models that a newer copy in the same file replaces.</summary>
@@ -154,6 +161,7 @@ public static class ViewSceneBuilder
             if (fr.Primitive[f] != 4 || fr.Geometry[f] < 0 || hidden != null && hidden[f]) continue;
             bool item = highlight.ContainsKey(f);
             if (flags != null && (flags[f] & 1) != 0 && !item) continue;
+            if (v.SelectedOnly && (flags == null || (flags[f] & 4) == 0)) continue;
             int b = 6 * f;
             double cx = (box[b] + box[b + 3]) / 2, cy = (box[b + 1] + box[b + 4]) / 2, cz = (box[b + 2] + box[b + 5]) / 2;
             double hx = (box[b + 3] - box[b]) / 2, hy = (box[b + 4] - box[b + 1]) / 2, hz = (box[b + 5] - box[b + 2]) / 2;

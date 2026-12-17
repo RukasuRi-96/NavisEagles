@@ -3,7 +3,7 @@
 // exported as Navisworks viewpoints XML, for someone with Navisworks Manage to import into the NWD.
 import * as api from './api.js';
 import { Viewer3D, copyBox, boxExtent, boxCorners, squareBox } from './viewer3d.js';
-import { ViewLoader, sceneStatus, DETAIL } from './loader.js';
+import { ViewLoader, showSceneStatus, DETAIL, detailLevel, setDetailLevel } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { RedlinePad } from './redline.js';
 import { SelectionTree } from './seltree.js';
@@ -171,9 +171,8 @@ export class ReviewScreen {
     v.historyKeys = false;   // Ctrl+Z here also undoes markups, in the order things were done (see undo)
     v.setOptions({ colours: true, highlight: true, ghost: $('rvGhost').checked });
     this.loader = new ViewLoader(v, 'review', () => this.sceneExtra());
-    this.loader.budget = () => DETAIL[$('rvDetailLevel').value] || DETAIL.high;
     this.loader.onScene = (scene, full) => {
-      $('rvStatus').textContent = sceneStatus(scene.info);
+      showSceneStatus($('rvStatus'), scene.info);
       if (full && !this.pivotSet && scene.info.focus > 0 && !this.current?.camera?.focal) { v.setPivotDistance(scene.info.focus); this.pivotSet = true; }
     };
     this.loader.onBusy = (b) => { $('rvBusy').hidden = !b; };
@@ -536,7 +535,7 @@ export class ReviewScreen {
       camera: this.viewer && this.started && this.moved ? this.viewer.cameraState() : null,
       section: this.captureSection(), sectionPanel: this.sec.panel,
       tree: this.tree.state(), treeOpen: this.treeOpen,
-      detail: $('rvDetailLevel').value, ghost: $('rvGhost').checked, markups: $('rvShowMarkups').checked,
+      detail: detailLevel(), ghost: $('rvGhost').checked, markups: $('rvShowMarkups').checked,
     };
   }
 
@@ -563,7 +562,7 @@ export class ReviewScreen {
     this.tree.restore(r.tree);
     this.selectionChanged(false);
     if (typeof r.treeOpen === 'boolean') this.showTree(r.treeOpen);
-    if (r.detail && DETAIL[r.detail]) $('rvDetailLevel').value = r.detail;
+    if (typeof r.detail === 'string' && r.detail in DETAIL) setDetailLevel(r.detail);
     if (typeof r.ghost === 'boolean') { $('rvGhost').checked = r.ghost; this.viewer?.setOptions({ ghost: r.ghost }); }
     if (typeof r.markups === 'boolean') $('rvShowMarkups').checked = r.markups;
     this.pendingRestore = r;
@@ -1219,9 +1218,6 @@ export class ReviewScreen {
     $('rvBack').onclick = () => this.backToSaved();
     $('rvShowMarkups').onchange = () => this.drawOverlay();
     $('rvGhost').onchange = (e) => this.viewer?.setOptions({ ghost: e.target.checked });
-    const detail = $('rvDetailLevel');
-    detail.value = DETAIL[localStorage.getItem('reviewDetail')] ? localStorage.getItem('reviewDetail') : 'high';
-    detail.onchange = () => { localStorage.setItem('reviewDetail', detail.value); if (this.viewer) this.loader.load({ quick: false }); };
     $('rvFull').onclick = () => this.toggleFull?.();
     $('rvPanels').onclick = () => this.togglePanels();
 

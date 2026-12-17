@@ -1,7 +1,7 @@
 // The Viewpoints screen: Navisworks saved viewpoints with their section cuts, markups and comments.
 import * as api from './api.js';
 import { Viewer3D } from './viewer3d.js';
-import { ViewLoader, sceneStatus } from './loader.js';
+import { ViewLoader, showSceneStatus } from './loader.js';
 import { drawMarkups } from './markup.js';
 
 const $ = (id) => document.getElementById(id);
@@ -69,7 +69,7 @@ export class ViewsScreen {
       this.viewer.setOptions({ colours: true, highlight: false });
       this.loader = new ViewLoader(this.viewer, 'views', () => ({ planes: this.current?.planes || [] }));
       this.loader.onScene = (scene, full) => {
-        $('viewStatus').textContent = sceneStatus(scene.info);
+        showSceneStatus($('viewStatus'), scene.info);
         if (full && !this.pivotSet && scene.info.focus > 0) { this.viewer.setPivotDistance(scene.info.focus); this.pivotSet = true; }
       };
       this.loader.onBusy = (b) => { $('viewBusy').hidden = !b; };
@@ -86,8 +86,13 @@ export class ViewsScreen {
       this.loaded = true;
       const data = await api.getJson('/api/views');
       this.tree = data.items;
-      if (data.warning) this.toast(data.warning, 6000);
+      const warn = $('viewsWarn');
+      warn.hidden = !data.warning;
+      warn.innerHTML = data.warning
+        ? `<b>⚠ This file's viewpoint list may be incomplete</b>${esc(data.warning)} Check Navisworks for the missing viewpoints, and please report the file.`
+        : '';
       $('viewsEmpty').hidden = data.count > 0;
+      $('viewsEmpty').textContent = data.warning ? 'The saved viewpoints in this file could not be read.' : 'This file has no saved viewpoints.';
       this.renderTree();
       const r = this.pendingRestore;
       this.pendingRestore = null;

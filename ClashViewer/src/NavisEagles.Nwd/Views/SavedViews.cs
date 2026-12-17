@@ -77,11 +77,45 @@ public sealed class SavedViews
         }
         catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException or DecoderFallbackException)
         {
+            int seen = Math.Max(sv.CountLookAlikes(), sv.All.Count + 1);
             sv.Warning = sv.All.Count == 0
-                ? "The saved viewpoints in this file could not be read."
-                : $"Only {sv.All.Count} saved viewpoints could be read; the rest are in a form this version does not understand. (details: {e.Message})";
+                ? $"The saved viewpoints in this file could not be read (about {seen} are in it). (details: {e.Message})"
+                : $"Only {sv.All.Count} of about {seen} saved viewpoints could be read; the rest are in a form this version does not understand. (details: {e.Message})";
+            return sv;
         }
+        // Self-check: every viewpoint holds one block of six section planes. Count those blocks over
+        // the whole data, independently of the reader, so a viewpoint it skipped cannot go unnoticed.
+        int found = sv.CountLookAlikes();
+        if (found > sv.All.Count)
+            sv.Warning = $"Only {sv.All.Count} of about {found} saved viewpoints could be read; the rest are in a form this version does not understand.";
+        else if (data.Length - sv.p > 64)
+            sv.Warning = $"{data.Length - sv.p:N0} bytes after the {sv.All.Count} saved viewpoints read are in a form this version does not understand, so some viewpoints may be missing.";
         return sv;
+    }
+
+    /// <summary>
+    /// The number of places in the data that look like a viewpoint's six section planes (6, then six
+    /// planes, each with an enabled flag, an alignment and a unit normal), counted without the reader.
+    /// </summary>
+    int CountLookAlikes()
+    {
+        int n = 0;
+        for (int q = 0; q + 0x200 <= b.Length; q += 4)
+        {
+            if (Rd(q) != 6 || Rd(q + 4) > 1 || Rd(q + 8) > 12) continue;
+            int at = q + 4;
+            bool all = true;
+            for (int i = 0; i < 6 && all; i++)
+            {
+                if (at + 88 > b.Length || Rd(at) > 1 || Rd(at + 4) > 12) { all = false; break; }
+                int r = (at + 8 + 7) & ~7;
+                double nx = F(r + 24), ny = F(r + 32), nz = F(r + 40);
+                all = Math.Abs(Math.Sqrt(nx * nx + ny * ny + nz * nz) - 1) < 1e-6;
+                at = r + 72;
+            }
+            if (all) { n++; q = at - 4; }
+        }
+        return n;
     }
 
     SavedItem Node(List<string> folders)

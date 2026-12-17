@@ -83,7 +83,37 @@ public class SavedViewsTests
         w.U32(9).Str("Strange").Bytes(64);
         var sv = SavedViews.Read(w.Done());
         Assert.Single(sv.All);
-        Assert.NotNull(sv.Warning);
+        Assert.StartsWith("Only 1 of about 2 saved viewpoints", sv.Warning);
         Assert.Empty(SavedViews.Read([]).All);
+    }
+
+    [Fact]
+    public void WarnsWhenViewpointsAreLeftUnread()
+    {
+        // the list says one viewpoint, but three follow: the reader stops after the first,
+        // and the independent count of section-plane blocks shows the other two
+        var w = new W().U32(1);
+        View(w, "First", section: false, extra: 8);
+        View(w, "Second", section: true, extra: 12);
+        View(w, "Third", section: false, extra: 4);
+        var sv = SavedViews.Read(w.Done());
+        Assert.Single(sv.All);
+        Assert.StartsWith("Only 1 of about 3 saved viewpoints", sv.Warning);
+    }
+
+    [Fact]
+    public void CountsEveryViewpointInFolders()
+    {
+        var w = new W().U32(3);
+        View(w, "A", section: false, extra: 8);
+        w.Head(4, "Level 1").U32(2);
+        View(w, "B", section: true, extra: 20);
+        w.Head(4, "Ducts").U32(1);
+        View(w, "C", section: false, extra: 0);
+        View(w, "D", section: false, extra: 16);
+        var sv = SavedViews.Read(w.Done());
+        Assert.Null(sv.Warning);
+        Assert.Equal(["A", "B", "C", "D"], sv.All.Select(v => v.Name));
+        Assert.Equal(["Level 1", "Ducts"], sv.All[2].Folders);
     }
 }

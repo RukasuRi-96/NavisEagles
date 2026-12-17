@@ -204,6 +204,8 @@
             <button class="tool" id="btnBoxEdit" aria-pressed="false" hidden title="Move each face of the box on its own: cut from the top or the bottom, or make one side bigger or smaller">Adjust box</button>
             <label class="tool check" title="See through the rest of the model (kept separately for one clash and for several shown together)"><input type="checkbox" id="ghostContext"> See-through</label>
             <label class="tool check" title="Show the two items in red and green; untick to see their own colours"><input type="checkbox" id="highlightItems" checked> Red / green</label>
+            <label class="tool select" title="How much of the model to load once the view stops moving. More detail shows more small objects but takes longer and needs more memory. All objects loads every object in view, however small. One setting for every 3D view.">Detail
+              <select class="detail-level"><option value="normal">Normal</option><option value="high">High</option><option value="highest">Highest</option><option value="all">All objects</option></select></label>
             <button class="tool" id="btnToReview" title="Open this view in Review, with its section box, to look around, draw markups and comment. It is kept as a review viewpoint once you save it or add a markup or comment.">💬 Comment</button>
             <button class="tool full-btn" data-full title="Full screen: the 3D view alone (F11; Esc to leave)">⛶</button>
           </div>
@@ -236,6 +238,7 @@
           <h2>Saved viewpoints</h2>
           <input id="viewSearch" type="search" placeholder="Search names and notes" aria-label="Search viewpoints">
         </div>
+        <div id="viewsWarn" class="clash-warn" role="alert" hidden></div>
         <ul id="viewTree" class="view-tree" aria-label="Saved viewpoints"></ul>
         <div id="viewsEmpty" class="no-results" hidden>This file has no saved viewpoints.</div>
       </aside>
@@ -247,6 +250,8 @@
             <button class="tool attention-able" id="btnViewSaved" title="Back to the saved viewpoint, with its markups (V)">Saved view</button>
             <label class="tool check" title="Show the markups drawn on this viewpoint (M)"><input type="checkbox" id="showMarkups" checked> Markups</label>
             <label class="tool check" title="See through the model"><input type="checkbox" id="viewGhost"> See-through</label>
+            <label class="tool select" title="How much of the model to load once the view stops moving. More detail shows more small objects but takes longer and needs more memory. All objects loads every object in view, however small. One setting for every 3D view.">Detail
+              <select class="detail-level"><option value="normal">Normal</option><option value="high">High</option><option value="highest">Highest</option><option value="all">All objects</option></select></label>
             <button class="tool" id="btnViewToReview" title="Open this viewpoint in Review, with its section and markups, to look around and comment. It is kept as a review viewpoint once you save it or add a markup or comment.">💬 Comment</button>
             <button class="tool full-btn" data-full title="Full screen: the 3D view alone (F11; Esc to leave)">⛶</button>
           </div>
@@ -318,8 +323,8 @@
           <button class="tool attention-able" id="rvBack" title="Back to the selected viewpoint, with its markups (V)">Saved view</button>
           <label class="tool check" title="Show the markups of the viewpoint (M)"><input type="checkbox" id="rvShowMarkups" checked> Markups</label>
           <label class="tool check" title="See through the model"><input type="checkbox" id="rvGhost"> See-through</label>
-          <label class="tool check" title="How much of the model to load once the view stops moving. More detail shows more small objects but takes longer to load and needs a better graphics card.">Detail
-            <select id="rvDetailLevel"><option value="normal">Normal</option><option value="high">High</option><option value="highest">Highest</option></select></label>
+          <label class="tool check" title="How much of the model to load once the view stops moving. More detail shows more small objects but takes longer and needs more memory. All objects loads every object in view, however small. One setting for every 3D view.">Detail
+            <select id="rvDetailLevel" class="detail-level"><option value="normal">Normal</option><option value="high">High</option><option value="highest">Highest</option><option value="all">All objects</option></select></label>
           <button class="tool" id="rvPanels" title="Hide or show the side panels, for a bigger view">◫ Panels</button>
           <button class="tool" id="rvFull" title="Full screen: the view and these tools alone (F11; Esc to leave)">⛶ Full screen</button>
         </div>
@@ -431,7 +436,7 @@
       <li><b>⌖ Bring here</b> puts the plane's arrow in the middle of the view when you can't find it. <b>–</b> makes the section panel small; the arrows stay in the view.</li>
       <li><b>P</b>: planes on or off · <b>B</b>: box on or off · <b>H</b>: whole model · <b>V</b>: back to the saved view · <b>M</b>: markups on or off · <b>↑ / ↓</b>: previous or next viewpoint</li>
       <li><b>Export XML for Navisworks</b> saves the viewpoints with their comments, markups and section cuts as a Navisworks viewpoints file. Someone with Navisworks Manage or Simulate opens the NWD, right-clicks in <i>Saved Viewpoints</i>, chooses <i>Import Viewpoints</i>, and saves the NWD. <b>Import XML</b> reads such a file back, from this program or from Navisworks (<i>Export Viewpoints</i>).</li>
-      <li><b>Detail</b> sets how much of the model loads once the view stops moving. A station model is too big to draw whole, so the largest objects in view load first: <i>High</i> (the usual) loads about two and a half times as many as the other tabs, and <i>Highest</i> more again, but needs a better graphics card and takes longer.</li>
+      <li><b>Detail</b> (in every 3D view, one setting for all) sets how much of the model loads once the view stops moving. A station model is too big to draw whole, so the largest objects in view load first: <i>High</i> is the usual, and <i>Highest</i> loads more. <i>All objects</i> loads every object in view, however small, in steps, largest first; on a whole station it can take a minute and needs a good graphics card, and a section box keeps it to a part of the model. When objects are left out, the line at the bottom of the view says how many, with <b>Show all</b>.</li>
       <li>The review is kept on this computer for each NWD, and stays when the NWD is updated.</li>
     </ul>
     <h3>Screen size</h3>

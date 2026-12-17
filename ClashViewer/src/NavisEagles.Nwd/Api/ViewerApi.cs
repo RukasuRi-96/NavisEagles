@@ -99,6 +99,7 @@ public sealed partial class ViewerApi : IDisposable
                     doc = d;
                     byId = d.Clashes.AllResults.ToDictionary(r => r.Id);
                     state = "ready"; stage = "Ready"; fraction = 1;
+                    MemoryTrim.Soon();
                 }
                 AddRecent(path);
                 StartComparison();
@@ -167,7 +168,11 @@ public sealed partial class ViewerApi : IDisposable
                     if (seg[3] == "scene")
                     {
                         double margin = double.TryParse(query["margin"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var m) ? m : 3;
-                        var bytes = SceneBuilder.Build(d, res, new SceneOptions { ContextMargin = Math.Clamp(margin, 0, 100), UnitsPerMetre = d.UnitsPerMetre }, out _);
+                        // the nearest objects first, up to budget triangles (the view's Detail); all=1: every one
+                        int most = query["all"] == "1" ? 30_000_000
+                            : int.TryParse(query["budget"], out var bu) ? Math.Clamp(bu, 100_000, 9_000_000) : 1_500_000;
+                        var bytes = SceneBuilder.Build(d, res, new SceneOptions { ContextMargin = Math.Clamp(margin, 0, 100), UnitsPerMetre = d.UnitsPerMetre, MaxContextTriangles = most }, out _);
+                        MemoryTrim.Soon();
                         return new ApiResponse(200, "application/octet-stream", bytes);
                     }
                     break;
@@ -216,6 +221,11 @@ public sealed partial class ViewerApi : IDisposable
         public int[]? Clashes { get; init; }
         public int Budget { get; init; } = 1_500_000;
         public double MinSize { get; init; } = 0.003;
+        /// <summary>Every object in view, however small: Budget is then the size of one page (see Skip).</summary>
+        public bool All { get; init; }
+        /// <summary>Base64 bit set of the fragments the view already draws (bit f: fragment f).</summary>
+        public string? Skip { get; init; }
+        public bool SelectedOnly { get; init; }
         public double[]? Origin { get; init; }
         /// <summary>3: answer in the "NWS3" layout of <see cref="ViewStreamBuilder"/>, sending only the shapes not in <see cref="Have"/>.</summary>
         public int Format { get; init; }
@@ -245,6 +255,9 @@ public sealed partial class ViewerApi : IDisposable
     /// <summary>Draws what the camera of <paramref name="q"/> sees, with i1 and i2 highlighted.</summary>
     ApiResponse BuildView(NwdDocument d, SceneRequest q, int[]? i1, int[]? i2, double frameScale, double[]? frameOffset, bool[]? hidden)
     {
+        byte[]? skip = null;
+        try { if (!string.IsNullOrEmpty(q.Skip)) skip = Convert.FromBase64String(q.Skip); }
+        catch (FormatException) { return ApiResponse.Error(400, "Skip is not base64."); }
         // a newer request on the same channel (the same 3D view) makes this one pointless
         var cts = new CancellationTokenSource();
         string channel = q.Channel ?? "";
@@ -260,7 +273,8 @@ public sealed partial class ViewerApi : IDisposable
                 Position = q.Position!, Direction = q.Direction!, Up = q.Up!, Orthographic = q.Orthographic,
                 Fov = q.Fov, Height = q.Height, Aspect = q.Aspect, Planes = q.Planes, BoxMin = q.BoxMin, BoxMax = q.BoxMax,
                 AroundMin = q.AroundMin, AroundMax = q.AroundMax, ItemsOnly = q.ItemsOnly,
-                Item1 = i1, Item2 = i2, Budget = Math.Clamp(q.Budget, 10_000, 9_000_000), MinSize = Math.Clamp(q.MinSize, 0, 0.5),
+                Item1 = i1, Item2 = i2, Budget = Math.Clamp(q.Budget, 10_000, 9_000_000), MinSize = q.All ? 0 : Math.Clamp(q.MinSize, 0, 0.5),
+                Skip = skip, SelectedOnly = q.SelectedOnly,
                 Origin = q.Origin, FrameScale = frameScale, FrameOffset = frameOffset, Hidden = hidden,
                 Visibility = q.Visibility, SelectNodes = q.SelectNodes,
             };
@@ -273,6 +287,7 @@ public sealed partial class ViewerApi : IDisposable
                 bytes = ViewStreamBuilder.Build(d, view, have, cts.Token, out _);
             }
             else bytes = ViewSceneBuilder.Build(d, view, cts.Token, out _);
+            MemoryTrim.Soon();
             return new ApiResponse(200, "application/octet-stream", bytes);
         }
         catch (OperationCanceledException)

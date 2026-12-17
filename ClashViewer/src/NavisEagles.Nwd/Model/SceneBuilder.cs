@@ -18,6 +18,8 @@ public sealed class SceneOptions
 public sealed class SceneStats
 {
     public int ItemFragments, ContextFragments, Triangles, BoxFallbacks, SkippedLines, InView;
+    /// <summary>Objects in view that the view already draws (<see cref="ViewRequest.Skip"/>), so were not sent.</summary>
+    public int Drawn;
     /// <summary>Distance from the camera to the first object straight ahead, or -1.</summary>
     public double Focus = -1;
 }
@@ -78,14 +80,19 @@ public static class SceneBuilder
             }
             near.Sort((a, b) => a.d.CompareTo(b.d));
             int budget = opt.MaxContextTriangles;
+            stats.InView = stats.ItemFragments;
             foreach (var (_, f) in near)
             {
-                if (budget <= 0) break;
                 // skip huge objects (site, terrain) whose box is much larger than the view
                 int b = 6 * f;
                 double span = Math.Max(box[b + 3] - box[b], Math.Max(box[b + 4] - box[b + 1], box[b + 5] - box[b + 2]));
                 if (span > 40 * Math.Max(m, u) + 200 * u) continue;
-                stats.ContextFragments++;
+                // lines are not drawn (Add counts them); the rest are counted either way, so the view can say
+                // when the budget left some out
+                bool shape = fr.Primitive[f] == 4;
+                if (shape) stats.InView++;
+                if (budget <= 0) continue;
+                if (shape) stats.ContextFragments++;
                 budget -= Add(f, SceneRole.Context, fr.Color[f], 1 - Math.Clamp(fr.Transparency[f], 0, 0.9f));
             }
         }

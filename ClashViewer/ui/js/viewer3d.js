@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { MOTION_STEPS, buildBatches, shapeBox } from './stream.js';
+import { PageModel } from './pages.js';
 
 // Colours are lit as Navisworks lights them: straight on the colour values, with no conversion to linear light
 // and back (which brightens every shaded face and washes the colours out).
@@ -184,7 +185,9 @@ export class Viewer3D {
     this.items = [];
     this.context = [];
     this.halfHeight = 5;    // orthographic view: half the height at zoom 1
-    this.listeners = { pick: [], history: [], idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], boxchange: [], boxdone: [], planechange: [], planedone: [] };
+    this.listeners = { pick: [], history: [], idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], boxchange: [], boxdone: [], planechange: [], planedone: [], lost: [] };
+    // the graphics card gave up (most often: out of memory, with Detail: All objects on a big model)
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.emit('lost'); });
     this.noFly = false;      // a view that follows another (Compare) does not fly by itself
     this.boxEditing = false; // the section box shows a handle on each face, to drag
     this.markerList = [];
@@ -292,10 +295,13 @@ export class Viewer3D {
       this.model.remove(o);
       o.geometry?.dispose();
       o.material?.dispose();
+      if (o.isInstancedMesh) o.dispose();
     }
     this.items = [];
     this.context = [];
     this.streamed = null;
+    this.pages = null;
+    this.overlayMeshes = [];
     this.pickMesh = null;
   }
 
@@ -354,10 +360,73 @@ export class Viewer3D {
     this.render();
   }
 
-  material({ role, color, opacity, sel }) {
+  /**
+   * Start a model that keeps what it draws and grows a page at a time (Detail: All objects; see pages.js),
+   * in place of the one drawn now.
+   */
+  startPages() {
+    this.clearModel();
+    this.pages = new PageModel(this);
+    this.drawnStep = -1;
+    if (this.motionStep === undefined) { this.motionStep = 3; this.fastFrames = 0; }
+  }
+
+  /** Add a page of objects (an "NWS3" answer that left out what is drawn already) to the model of startPages. */
+  addPage(scene, cache) {
+    if (!this.pages) this.startPages();
+    if (!this.hasOrigin) { this.origin = scene.origin.slice(); this.hasOrigin = true; }
+    const shift = [scene.origin[0] - this.origin[0], scene.origin[1] - this.origin[1], scene.origin[2] - this.origin[2]];
+    this.modelSerial = (this.modelSerial || 0) + 1;
+    this.pages.add(scene, cache, shift);
+    this.drawnStep = -1;
+    this.info = scene.info;
+    this.render();
+  }
+
+  /** Draw the objects of an answer over the model in the selection colour (the selection, with All objects). */
+  setOverlay(scene, cache) {
+    this.clearOverlay();
+    if (!scene || !scene.objects.n) { this.render(); return; }
+    if (!this.hasOrigin) { this.origin = scene.origin.slice(); this.hasOrigin = true; }
+    const shift = [scene.origin[0] - this.origin[0], scene.origin[1] - this.origin[1], scene.origin[2] - this.origin[2]];
+    for (const b of buildBatches(scene, cache, shift)) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+      g.setIndex(new THREE.BufferAttribute(b.indices, 1));
+      g.computeBoundingBox();
+      g.computeBoundingSphere();
+      const m = new THREE.Mesh(g);
+      m.userData = { role: 0, color: b.color, opacity: 1, sel: true, overlay: true, steps: b.steps };
+      m.material = this.material(m.userData);
+      m.renderOrder = 3;
+      this.model.add(m);
+      this.context.push(m);
+      this.overlayMeshes.push(m);
+    }
+    this.drawnStep = -1;
+    this.render();
+  }
+
+  clearOverlay() {
+    for (const m of this.overlayMeshes || []) {
+      this.model.remove(m);
+      m.geometry.dispose();
+      m.material.dispose();
+      const at = this.context.indexOf(m);
+      if (at >= 0) this.context.splice(at, 1);
+    }
+    this.overlayMeshes = [];
+  }
+
+  material({ role, color, opacity, sel, overlay }) {
     const o = this.opts;
     const common = { flatShading: true, side: THREE.DoubleSide, clippingPlanes: this.clip, shininess: 12 };
-    if (sel) return new THREE.MeshPhongMaterial({ ...common, color: SELECT_COLOR, emissive: 0x0b2350, shininess: 30 });
+    if (sel) {
+      const m = new THREE.MeshPhongMaterial({ ...common, color: SELECT_COLOR, emissive: 0x0b2350, shininess: 30 });
+      // drawn over the same objects in their own colours
+      if (overlay) { m.polygonOffset = true; m.polygonOffsetFactor = m.polygonOffsetUnits = -1; }
+      return m;
+    }
     if (role && o.highlight) {
       return new THREE.MeshPhongMaterial({ ...common, color: ITEM_COLORS[role], shininess: 20, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     }
@@ -907,7 +976,9 @@ export class Viewer3D {
     this.camera.updateMatrixWorld();
     ray.setFromCamera(new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1), this.camera);
     const kept = (h) => this.clip.every((pl) => pl.distanceToPoint(h.point) >= -1e-4);
-    const hit = ray.intersectObjects(this.model.children, false).find(kept);
+    const hit = this.pages
+      ? this.pages.hit(ray.ray, (p) => this.clip.every((pl) => pl.distanceToPoint(p) >= -1e-4))
+      : ray.intersectObjects(this.model.children, false).find(kept);
     if (!hit?.face) return null;
     const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
     if (n.dot(ray.ray.direction) > 0) n.negate();
@@ -1097,11 +1168,22 @@ export class Viewer3D {
     };
   }
 
+  /**
+   * Whether two views show the same picture: the same projection, place and direction. The point the
+   * view turns around (its target) may differ, as when a saved view is opened again: that is no move.
+   * An orthographic view may also have moved along its direction, which changes nothing on screen.
+   */
   sameView(a, b) {
-    const d = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-    const reach = Math.max(1e-3, d(a.position, a.target));
-    return a.ortho === b.ortho && a.zoom === b.zoom && a.halfHeight === b.halfHeight && a.fov === b.fov
-      && d(a.position, b.position) < 1e-6 * reach && d(a.target, b.target) < 1e-6 * reach;
+    const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    const len = (v) => Math.hypot(v[0], v[1], v[2]);
+    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    if (a.ortho !== b.ortho || a.zoom !== b.zoom || a.halfHeight !== b.halfHeight || a.fov !== b.fov) return false;
+    const da = sub(a.target, a.position), db = sub(b.target, b.position);
+    const reach = Math.max(1e-3, len(da)), la = len(da), lb = len(db);
+    if (!la || !lb || dot(da, db) / (la * lb) < 1 - 1e-12) return false;
+    let off = sub(a.position, b.position);
+    if (a.ortho) { const along = dot(off, da) / la; off = off.map((x, i) => x - along * da[i] / la); }
+    return len(off) < 1e-6 * reach;
   }
 
   /** Keep the view shown now, once the camera has settled (any earlier view goes onto the Back list). */
@@ -1109,7 +1191,7 @@ export class Viewer3D {
     const h = this.history;
     if (!h || !this.controls || this.going) return;
     const s = this.viewState();
-    if (h.current && this.sameView(s, h.current)) return;
+    if (h.current && this.sameView(s, h.current)) { h.current = s; return; }   // keep its turning point up to date
     if (h.current) {
       h.current.time = performance.now();
       h.back.push(h.current);
@@ -1439,6 +1521,11 @@ export class Viewer3D {
     const ray = new THREE.Raycaster();
     this.camera.updateMatrixWorld();
     ray.setFromCamera(new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1), this.camera);
+    if (this.pages) {
+      // every object in view: its box first, then its triangles (see pages.js)
+      const keep = (p) => this.clip.every((pl) => pl.distanceToPoint(p) >= -1e-4);
+      return (this.opts.ghost && this.pages.hit(ray.ray, keep, true)) || this.pages.hit(ray.ray, keep) || null;
+    }
     const kept = (h) => h.object !== this.pickMesh && this.clip.every((pl) => pl.distanceToPoint(h.point) >= -1e-4);
     const first = (meshes) => ray.intersectObjects(meshes, false).find(kept);
     // seeing through the model: the red and green items behind it come first
@@ -1447,6 +1534,7 @@ export class Viewer3D {
 
   /** The object of a hit (from rayHit): its fragment, batch and place in the batch; null for none. */
   fragmentAt(hit) {
+    if (hit?.pageObj !== undefined) return { frag: hit.frag, obj: hit.pageObj };
     const u = hit?.object?.userData;
     if (!u?.frags || hit.faceIndex == null) return null;
     const at = hit.faceIndex * 3, s = u.starts;
@@ -1469,7 +1557,15 @@ export class Viewer3D {
       this.pickMesh.material.dispose();
       this.pickMesh = null;
     }
-    if (picked) {
+    if (picked && picked.obj !== undefined && this.pages) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(this.pages.objectTriangles(picked.obj), 3));
+      g.computeBoundingSphere();
+      const m = new THREE.Mesh(g, this.material({ sel: true, overlay: true }));
+      m.renderOrder = 3;
+      this.model.add(m);
+      this.pickMesh = m;
+    } else if (picked) {
       const src = picked.mesh.geometry, idx = src.index.array, pos = src.attributes.position.array;
       const u = picked.mesh.userData, from = u.starts[picked.j];
       const to = picked.j + 1 < u.starts.length ? u.starts[picked.j + 1] : src.index.count;
@@ -1636,7 +1732,8 @@ export class Viewer3D {
   /** Orthographic views: keep the depth range tight around what is loaded, so surfaces do not flicker. */
   fitDepth() {
     const all = new THREE.Box3();
-    for (const m of this.model.children) if (m.geometry?.boundingBox) all.union(m.geometry.boundingBox);
+    if (this.pages) all.copy(this.pages.box);
+    else for (const m of this.model.children) if (m.geometry?.boundingBox) all.union(m.geometry.boundingBox);
     if (all.isEmpty()) return;
     const sphere = all.getBoundingSphere(new THREE.Sphere());
     const dir = new THREE.Vector3();
@@ -1718,7 +1815,7 @@ export class Viewer3D {
   }
 
   applyMotionDetail() {
-    if (!this.streamed) return;
+    if (!this.streamed && !this.pages) return;
     const now = performance.now();
     const moving = now < (this.motionUntil || 0);
     if (moving) {
@@ -1736,6 +1833,11 @@ export class Viewer3D {
     for (const m of this.model.children) {
       const s = m.userData.steps;
       if (s) m.geometry.setDrawRange(0, s[step]);
+      else if (m.isInstancedMesh && m.userData.isteps) {
+        // copies of one shape: the first ones came first, so they are the largest
+        m.count = m.userData.isteps[step];
+        m.visible = m.count > 0;
+      }
     }
   }
 

@@ -4,6 +4,27 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.9.2
+
+### See every object in the model
+- **Detail › All objects** loads every object in view, however small, so nothing in the model is left out. It loads in steps, largest first, and the line at the bottom of the view shows how far it has got. On a whole station it can take a minute and needs a good graphics card; a section box keeps it to a part of the model.
+- Objects used many times (the same fitting, hanger or louvre) are kept once and drawn as copies, so a whole station needs far less memory.
+- **One Detail setting for every 3D view**: the clash view, the Navisworks view, Viewpoints and Review. It is now also in the clash and Viewpoints toolbars.
+- When objects are left out, the line at the bottom of the view says how many, with **Show all**.
+- The clash close-up follows Detail too, and says when it shows only the nearest objects around the clash.
+- If the graphics card runs out of memory, Detail goes back to Highest and the program says so.
+
+### Every saved viewpoint is read
+- The program checks itself: each viewpoint's section planes are counted in the file without the reader. If any viewpoint could not be read, a warning above the viewpoint list says how many.
+
+### Lighter
+- With All objects, selecting objects draws them over the model instead of loading it again.
+- A 3D view lets go of its objects while you are on another tab, and loads them again when you come back.
+- Memory no longer needed is given back after a few seconds without moving.
+
+### Fixed
+- Ctrl+Z in Review no longer takes an extra step back after a viewpoint is opened again (for example to rename it) before its markups are undone.
+
 ## 0.9.1
 
 ### Every clash test is read

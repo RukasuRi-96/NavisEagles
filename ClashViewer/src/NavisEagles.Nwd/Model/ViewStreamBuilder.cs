@@ -11,11 +11,12 @@ namespace NavisEagles.Nwd.Model;
 /// Binary layout ("NWS3", little-endian):
 /// <list type="bullet">
 /// <item>Header, 64 bytes: "NWS3", u32 object count, f64 origin xyz, f64 focus distance (or -1), i32 objects shown,
-/// i32 objects in view, i32 triangles, u32 shape count, u32 shapes in the file, u32 file stamp (different for each
-/// file opened, so a view can tell its shapes came from another file).</item>
+/// i32 objects in view, i32 triangles, u32 shape count, i32 objects in view that the view already draws (see
+/// <see cref="ViewRequest.Skip"/>), u32 file stamp (different for each file opened, so a view can tell its shapes
+/// came from another file).</item>
 /// <item>Per object, 64 bytes, largest on screen first: u32 fragment, u32 shape, u8 role (0 model, 1 item 1,
-/// 2 item 2), u8 flags (2: see-through), u8 opacity (0 to 255), u8 0, u32 0xRRGGBB, then f32 × 12: the 3 × 4 matrix
-/// (row by row) that places the shape relative to the origin.</item>
+/// 2 item 2), u8 flags (2: see-through, 4: selected, 8: a shape used by many objects), u8 opacity (0 to 255), u8 0,
+/// u32 0xRRGGBB, then f32 × 12: the 3 × 4 matrix (row by row) that places the shape relative to the origin.</item>
 /// <item>Per shape not in the view's list: u32 shape, u32 vertex count, u32 index count, u32 flags (1: 32-bit
 /// indices), f32 positions (3 per vertex, centred on the middle of the shape's box), the indices (16 or 32 bits),
 /// then padding to 4 bytes.</item>
@@ -26,6 +27,20 @@ public static class ViewStreamBuilder
     const int HeaderSize = 64, ObjectSize = 64;
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NwdDocument, object> stamps = new();
     static int nextStamp = Environment.TickCount & 0xffff;
+
+    /// <summary>A shape used by at least this many objects is marked as shared (flag 8).</summary>
+    public const int SharedUses = 8;
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NwdDocument, int[]> useCounts = new();
+
+    /// <summary>Per shape: how many objects of the file use it.</summary>
+    static int[] Uses(NwdDocument doc) => useCounts.GetValue(doc, d =>
+    {
+        var fr = d.Fragments!;
+        var n = new int[Math.Max(0, d.Geometry!.Count)];
+        for (int f = 0; f < fr.Count; f++)
+            if (fr.Primitive[f] == 4 && (uint)fr.Geometry[f] < (uint)n.Length) n[fr.Geometry[f]]++;
+        return n;
+    });
 
     /// <summary>A number that differs for each file opened while the program runs.</summary>
     public static uint Stamp(NwdDocument doc) => (uint)(int)stamps.GetValue(doc, _ => Interlocked.Increment(ref nextStamp));
@@ -38,6 +53,13 @@ public static class ViewStreamBuilder
         var geo = doc.Geometry ?? throw new InvalidOperationException("No geometry in this file.");
         var pk = ViewSceneBuilder.Pick(doc, v, st, cancel);
         var picked = pk.List;
+        if (v.Skip is { Length: > 0 } skip)
+        {
+            // what the view already draws stays out of the answer: it asks for every object a page at a time
+            picked = picked.Where(x => (x.F >> 3) >= skip.Length || (skip[x.F >> 3] & (1 << (x.F & 7))) == 0).ToList();
+            st.Drawn = pk.List.Count - picked.Count;
+        }
+        var uses = Uses(doc);
         byte[] haveBits = have.ToArray();
         bool Has(int g) => (g >> 3) < haveBits.Length && (haveBits[g >> 3] & (1 << (g & 7))) != 0;
 
@@ -103,7 +125,7 @@ public static class ViewStreamBuilder
         BinaryPrimitives.WriteInt32LittleEndian(s[44..], st.InView);
         BinaryPrimitives.WriteInt32LittleEndian(s[48..], st.Triangles);
         BinaryPrimitives.WriteUInt32LittleEndian(s[52..], (uint)send.Count);
-        BinaryPrimitives.WriteUInt32LittleEndian(s[56..], (uint)geo.Count);
+        BinaryPrimitives.WriteInt32LittleEndian(s[56..], st.Drawn);
         BinaryPrimitives.WriteUInt32LittleEndian(s[60..], Stamp(doc));
 
         double scale = 1 / pk.FrameScale;
@@ -113,8 +135,9 @@ public static class ViewStreamBuilder
         {
             int g = fr.Geometry[f];
             var role = pk.Highlight.GetValueOrDefault(f, SceneRole.Context);
-            // 2: see-through, 4: selected
+            // 2: see-through, 4: selected, 8: its shape is used by many objects (worth drawing as copies of one shape)
             byte flags = pk.Flags != null && role == SceneRole.Context ? (byte)(pk.Flags[f] & 6) : (byte)0;
+            if ((uint)g < (uint)uses.Length && uses[g] >= SharedUses) flags |= 8;
             BinaryPrimitives.WriteUInt32LittleEndian(s[p..], (uint)f);
             BinaryPrimitives.WriteUInt32LittleEndian(s[(p + 4)..], (uint)g);
             s[p + 8] = (byte)role;

@@ -109,6 +109,7 @@ public sealed partial class ViewerApi
                     lock (compareGate) if (comparer == cmp) { cStage = "Checking the clashes"; cFraction = f; }
                 }));
                 lock (compareGate) if (comparer == cmp) { cState = "ready"; cStage = "Ready"; cFraction = 1; }
+                MemoryTrim.Soon();
             }
             catch (OperationCanceledException) { }
             catch (Exception e)
