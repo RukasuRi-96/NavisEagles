@@ -190,6 +190,81 @@ public class FormatTests
         Assert.All(cd.AllResults, r => Assert.Equal(-0.025, r.Distance));
     }
 
+    // a test's header, up to its child count (Navisworks 2026 layout)
+    static void TestHeader(W w, string name, uint children)
+    {
+        w.U32(0x32).Str(name).U32(0).Guid().U32(0)
+            .U32(0)
+            .Str("ARC").U32(0).Str("MEP").U32(0).U32(0).U32(0)
+            .F64(0.01).F64(0).U32(0)
+            .U32(0)
+            .U32(1).U64(1_765_000_000).U32(1).U32(0).I32(-1)
+            .U32(children);
+    }
+
+    [Fact]
+    public void ReadsAGroupWhoseStatusWasCleared()
+    {
+        // Navisworks stores a status name that was set and then cleared with length 0, not -1. Version 0.9.0
+        // took such a group to hold no clashes and lost its place, so only the tests before it were listed.
+        var w = new W().U32(3).U32(0x35).Str("TestRoot").U32(0).Guid().U32(0).U32(2);
+        TestHeader(w, "ARC vs ELE", 2);
+        w.U32(0x34).Str("13A FCU").U32(0).Guid().U32(0).U32(0)
+            .Str("").Str("")                          // no assignee, the status cleared: both of length 0
+            .U32(2).U32(2);                           // medium, two clashes
+        Result(w, "Clash90", 1, 2, "MEP team", null);
+        Result(w, "Clash129", 3, 4, "MEP team", null);
+        Result(w, "Clash200", 5, 6, "", "");           // not in a group, its status cleared too
+        TestHeader(w, "STR vs ELE", 1);
+        Result(w, "Clash1", 7, 8, "Architect", null);
+        var cd = ClashReader.Read(w.Done());
+        Assert.Null(cd.Warning);
+        Assert.Equal(["ARC vs ELE", "STR vs ELE"], cd.Tests.Select(t => t.Name));
+        var g = Assert.IsType<ClashGroup>(cd.Tests[0].Children[0]);
+        Assert.Equal(("13A FCU", ClashPriority.Medium, ""), (g.Name, g.Priority, g.CustomStatus));
+        Assert.Equal(["Clash90", "Clash129"], g.Children.Select(c => c.Name));
+        Assert.Equal("Clash200", Assert.IsType<ClashResult>(cd.Tests[0].Children[1]).Name);
+        Assert.Equal(["MEP team", "MEP team", "", "Architect"], cd.AllResults.Select(r => r.AssignedTo));
+        Assert.Equal([g, g, null, null], cd.AllResults.Select(r => r.Group));
+    }
+
+    [Fact]
+    public void ReportsAClashThatCannotBeReadAndReadsTheRest()
+    {
+        var w = new W().U32(3).U32(0x35).Str("TestRoot").U32(0).Guid().U32(0).U32(2);
+        TestHeader(w, "First", 3);
+        Result(w, "Clash1", 1, 2, "mep", null);
+        Result(w, "Clash2", 3, 4, "other", null, viewpointClass: 40);   // a viewpoint of a kind not known
+        Result(w, "Clash3", 5, 6, "", null);
+        TestHeader(w, "Second", 1);
+        Result(w, "Clash1", 7, 8, "", null);
+        var cd = ClashReader.Read(w.Done());
+        Assert.Equal(["First", "Second"], cd.Tests.Select(t => t.Name));
+        Assert.Equal(["Clash1", "Clash3"], cd.Tests[0].Results.Select(r => r.Name));
+        // the clash before it keeps its own assignee, not the one of the clash that could not be read
+        Assert.Equal("mep", cd.Tests[0].Results[0].AssignedTo);
+        Assert.Single(cd.Tests[1].Results);
+        Assert.Contains("1 clash or clash group could not be read (test \"First\")", cd.Warning);
+    }
+
+    [Fact]
+    public void ReadsTheLastClashBeforeTheCustomFieldsAndStatuses()
+    {
+        var w = new W().U32(3).U32(0x35).Str("TestRoot").U32(0).Guid().U32(0).U32(1);
+        TestHeader(w, "Only", 2);
+        Result(w, "Clash1", 1, 2, "", null);
+        Result(w, "Clash2", 3, 4, "mep", "Awaiting RFI");
+        // after the tests: the roots of the custom fields and statuses, then other data
+        w.U32(0x36).Str("FieldRoot").U32(0).Guid().U32(0).U32(0);
+        w.U32(0x37).Str("StatusRoot").U32(0).Guid().U32(0).U32(0);
+        w.U32(11).U32(0x34).Str("lcop_clash_status").U32(0x33).Str("Clash9").U32(7).Guid();
+        var cd = ClashReader.Read(w.Done());
+        Assert.Null(cd.Warning);
+        var r = cd.AllResults.Last();
+        Assert.Equal(("Clash2", "mep", "Awaiting RFI"), (r.Name, r.AssignedTo, r.CustomStatus));
+        Assert.Equal(2, cd.AllResults.Count());
+    }
+
     [Fact]
     public void KeepsTheTestsReadBeforeAnUnknownRecord()
     {

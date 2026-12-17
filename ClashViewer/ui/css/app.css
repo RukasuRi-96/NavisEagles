@@ -82,6 +82,8 @@ main { flex: 1; min-height: 0; display: flex; }
 .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(420px, 1fr) minmax(420px, 1.15fr); gap: 8px; padding: 8px; }
 .tests-pane, .results-pane, .detail-pane { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .pane-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--line); }
+.clash-warn { margin: 8px 10px 0; padding: 8px 10px; border: 1px solid #f0b44c; border-radius: var(--radius); background: #fff4e0; color: #6b4300; font-size: 12.5px; line-height: 1.4; }
+.clash-warn b { display: block; margin-bottom: 2px; color: #5a3800; }
 .pane-head h2 { font-size: 14px; margin-bottom: 6px; }
 .pane-head input[type=search] { width: 100%; border: 1px solid var(--line-strong); border-radius: 5px; padding: 5px 8px; background: #fbfcfd; }
 

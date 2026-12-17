@@ -379,6 +379,8 @@ public sealed partial class ViewerApi : IDisposable
             tolerance = t.Tolerance,
             lastRun = t.LastRun,
             total = t.Results.Count,
+            // what Navisworks' Clashes column shows: each clash group that holds clashes counts once
+            navisworks = t.Children.Count(c => c is ClashResult || c is ClashGroup { Children.Count: > 0 }),
             counts = Enum.GetValues<ClashStatus>().ToDictionary(s => s.ToString(), s => t.Results.Count(r => r.Status == s)),
         });
         var models = d.Tree.ModelFiles().Select(i => d.Tree.Name(i)).ToList();

@@ -308,6 +308,12 @@ async function loadDoc() {
   review.reset(doc);
   setScreen(state.screen);
   renderTests();
+  // not every clash could be read: say so where the tests are listed, not only in the note at the top
+  const clashWarn = $('clashWarn');
+  clashWarn.hidden = !doc.clashWarning || !doc.tests.length;
+  clashWarn.innerHTML = doc.clashWarning
+    ? `<b>⚠ This file's clash list may be incomplete</b>${esc(doc.clashWarning)} Check Navisworks for these tests, and please report the file.`
+    : '';
   if (doc.warnings.length) toast(doc.warnings.join(' '), 10000);
   if (!doc.tests.length) {
     $('testName').textContent = doc.clashWarning ? 'The clash tests could not be read' : 'No clash tests in this file';
@@ -339,6 +345,12 @@ function totals(tests) {
 
 // Tests in the order of the file, with a heading for each test folder (Navisworks 2027) before its
 // first test. A folder heading shows the totals of everything in it; its caret folds it up.
+// Navisworks' Clashes column counts each clash group once, so it can show fewer than the clashes listed here
+function countTitle(e, t) {
+  if (e.kind !== 'test' || t.navisworks == null || t.navisworks === t.total) return '';
+  return ` title="${t.total} clash${t.total === 1 ? '' : 'es'} in all. Navisworks' Clashes column shows ${t.navisworks}: it counts each clash group as one."`;
+}
+
 function renderTests() {
   const ul = $('testList');
   const f = $('testFilter').value.trim().toLowerCase();
@@ -383,7 +395,7 @@ function renderTests() {
       ? `<span class="caret" title="${closed ? 'Show' : 'Hide'} the tests in this folder">${closed ? '▸' : '▾'}</span><span class="folder-icon" aria-hidden="true"></span>${esc(t.name)}`
       : esc(t.name);
     li.innerHTML = `<div class="t-name">${name}</div>
-      <div class="t-meta"><span>${e.kind === 'folder' ? `${t.tests} test${t.tests === 1 ? '' : 's'} · ` : ''}${t.total} clash${t.total === 1 ? '' : 'es'}</span><span>${open} open</span></div>
+      <div class="t-meta"><span${countTitle(e, t)}>${e.kind === 'folder' ? `${t.tests} test${t.tests === 1 ? '' : 's'} · ` : ''}${t.total} clash${t.total === 1 ? '' : 'es'}</span><span>${open} open</span></div>
       <div class="bar">${bar}</div>`;
     li.onclick = (ev) => {
       if (e.kind === 'folder' && ev.target.closest('.caret')) {

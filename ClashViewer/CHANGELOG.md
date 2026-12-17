@@ -4,6 +4,14 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.9.1
+
+### Every clash test is read
+- Fixes NWDs where only the first few clash tests were listed. A clash group whose status had been set and then cleared stopped the reading there: in one file only 2 of its 108 tests (298 of 1,421 clashes) were shown.
+- Each test is now read on its own, so a part that cannot be read no longer hides the tests after it.
+- The program checks itself: every record in the file that looks like a clash is counted. If any could not be read, a warning above the test list says how many and in which tests.
+- Hover over a test's clash count to see the number Navisworks shows. Navisworks' *Clashes* column counts each clash group as one, so a test with 159 clashes in 12 groups shows 12 there.
+
 ## 0.9.0
 
 ### Now called Eagles Clash Viewer

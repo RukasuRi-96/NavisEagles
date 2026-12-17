@@ -49,7 +49,8 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
   **Not yet confirmed:** Navisworks 2027 can put tests in folders. The reader assumes a folder is laid out like the root,
   `[class] [name] [comments] [GUID] [u32] [u32 count]` followed by its tests and sub-folders, with a class from `0x35` up.
   This is a guess from how the root and the viewpoint folders are stored; no file with test folders has been seen yet.
-  If an entry can't be read, the tests read before it are kept and a warning says how many there are.
+  After the tree come the custom fields and statuses: records of class `0x36` "FieldRoot" and `0x37` "StatusRoot",
+  laid out like the root, then other data (model references and the like). The tree ends at the first of them.
 - **Two layouts.** Files from Navisworks 2026 have custom statuses, group priorities and approval fields; older files
   *(older or appended files)* have none of them. The reader tells them apart per test: after the test's status, a 2026
   test has `u32, i32 −1` and then its child count, so its first child starts 12 bytes on; an older test's starts 4 bytes on.
@@ -61,9 +62,22 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
     resolved time are missing: the viewpoint pointer follows the status directly.
   - (Earlier note, now explained by the description:) the distance comes after `u32 0, i32 −1, u32 0`. Reading only the first two works whenever the distance's 8-byte alignment skips the third, which is why this was missed at first.
   - An item number `0xffffffff` means no object: the clash's object is no longer in the model (most such clashes are Resolved).
-- Some trailing fields of groups and results aren't understood, so the reader finds where each record ends from the start of the next one and checks the record's fixed tail:
+- What follows a record's viewpoint varies in length (the observed results have 56, 64 or 136 bytes there, so it
+  probably holds lists such as hidden items or colour overrides) and isn't understood. So the reader:
+  1. finds every record start by scanning for a class from `0x32` up followed by a printable name;
+  2. reads each group or result field by field up to the end of its viewpoint;
+  3. takes the record to end where the next record start is that reads the same way (or at least as far as its
+     name, comments and GUID), and reads the record's last fields backwards from there:
   - result: `[assigned to] [status name] [u32 child count]`;
-  - group: `[string] [status name] [u32 priority] [u32 child count]`.
+  - group: `[assigned to] [status name] [u32 priority] [u32 child count]`.
+  A group holds the records that follow it, as many as its count. The records of a test are read only between the
+  test's first child and the next test, folder or "…Root" record, so a record that can't be read never takes the
+  following tests with it. At the end every record start in the tree that reads like a clash is counted; if more were
+  found than read, a warning says so. Version 0.9.0 instead checked each candidate end against the tail, which
+  failed on a group whose status had been set and cleared (stored with length 0, not −1): it took the group to hold
+  no clashes and lost its place, so only the first 2 of 108 tests were listed.
+- An empty text field (assigned to, status name) is stored with length `−1` or `0`. A non-empty one never ends in
+  four zero bytes, so the two can't be confused when reading backwards.
   The group priority is 0 when not set, 1 High, 2 Medium or 3 Low: the numbering Navisworks 2026 uses
   (as listed in the Clashtrix plug-in's help). It agrees with the files: groups of floors, walls and ceilings
   with no comments are 3 (Low), and the groups the consultant commented on are mostly 2 (Medium).
@@ -73,6 +87,8 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
   The shortest result tail is 12 bytes (an empty assigned-to, −1 and the child count) and must be accepted.
   The status name is `−1` for none, or a status typed in Navisworks (e.g. "Pending Confirmation"), which is shown beside the built-in status.
 - A viewpoint pointer's class is 0 or 1 (both seen).
+- Navisworks' *Clashes* column for a test counts each clash group that holds clashes as one, plus the clashes in no
+  group; groups left empty aren't counted. So a test with 159 clashes in 12 groups shows 12 there.
 - A viewpoint is a position, a rotation quaternion (x, y, z, w; the camera looks down its local −Z with +Y up) and a vertical field of view in radians. The model is in metres with Z up.
 
 ## Selection tree
