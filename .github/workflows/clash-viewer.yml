@@ -1,4 +1,4 @@
-name: Eagles Clash Viewer
+name: NavisEagles
 
 on:
   push:
@@ -60,9 +60,9 @@ jobs:
           $out = Join-Path $PWD 'selftest'
           $p = Start-Process -FilePath publish/ClashViewer/ClashViewer.exe -ArgumentList '--selftest', "`"$out`"" -PassThru
           $null = $p.Handle
-          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Eagles Clash Viewer did not finish its self-test in 3 minutes.' }
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'NavisEagles did not finish its self-test in 3 minutes.' }
           Get-Content (Join-Path $out 'selftest.txt')
-          if ($p.ExitCode -ne 0) { throw "Eagles Clash Viewer self-test failed (exit code $($p.ExitCode))." }
+          if ($p.ExitCode -ne 0) { throw "NavisEagles self-test failed (exit code $($p.ExitCode))." }
 
       - name: Self-test updating (replace a running copy)
         run: |
@@ -165,8 +165,8 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # published on the website: add the package, and the notes the Update window shows
             gh release upload "$TAG" ClashViewer-win-x64.zip ClashViewer-win-x64.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Eagles Clash Viewer ${TAG#v}" --notes-file notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "NavisEagles ${TAG#v}" --notes-file notes.md
           else
             gh release create "$TAG" ClashViewer-win-x64.zip ClashViewer-win-x64.zip.sha256 \
-              --repo "$GITHUB_REPOSITORY" --title "Eagles Clash Viewer ${TAG#v}" --notes-file notes.md --verify-tag
+              --repo "$GITHUB_REPOSITORY" --title "NavisEagles ${TAG#v}" --notes-file notes.md --verify-tag
           fi

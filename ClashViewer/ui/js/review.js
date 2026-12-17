@@ -41,9 +41,13 @@ function date(d) {
 }
 
 export class ReviewScreen {
-  /** toast(text, ms); onCount(n): the number of review viewpoints changed; toggleFull(): full screen on or off. */
-  constructor({ toast, onCount, toggleFull }) {
-    Object.assign(this, { toast, onCount, toggleFull });
+  /**
+   * toast(text, ms); onCount(n): the number of review viewpoints changed; toggleFull(): full screen on or off;
+   * compare: the newer models (whether added and ready, their name).
+   */
+  constructor({ toast, onCount, toggleFull, compare }) {
+    Object.assign(this, { toast, onCount, toggleFull, compare });
+    this.model = 'before';         // the model shown: this file's ('before') or the newer models ('after')
     this.views = [];
     this.currentId = null;
     this.moved = false;
@@ -65,6 +69,9 @@ export class ReviewScreen {
 
   get current() { return this.views.find((v) => v.id === this.currentId) || null; }
 
+  /** What loads the model shown: this file's, or the newer models' (the same camera, section and markups). */
+  get loader() { return this.model === 'after' ? this.afterLoader : this.beforeLoader; }
+
   // ---------- file opened, loading and saving ----------
 
   /** Called when a file has been opened. */
@@ -84,7 +91,10 @@ export class ReviewScreen {
     $('rvProps').hidden = true;
     this.selectionChanged(false);
     if (this.treeOpen) this.tree.ensure();
-    this.loader?.stop();
+    this.beforeLoader?.stop();
+    this.afterLoader?.stop();
+    this.model = 'before';
+    this.renderModel();
     if (this.viewer) {
       this.viewer.clear();
       this.viewer.setPlaneGizmo(null);
@@ -159,10 +169,12 @@ export class ReviewScreen {
     } else {
       this.loader.start();
     }
+    this.renderModel();
   }
 
   hide() {
-    this.loader?.stop();
+    this.beforeLoader?.stop();
+    this.afterLoader?.stop();
     this.flush();
   }
 
@@ -170,13 +182,25 @@ export class ReviewScreen {
     const v = this.viewer = new Viewer3D($('rvCanvas'));
     v.historyKeys = false;   // Ctrl+Z here also undoes markups, in the order things were done (see undo)
     v.setOptions({ colours: true, highlight: true, ghost: $('rvGhost').checked });
-    this.loader = new ViewLoader(v, 'review', () => this.sceneExtra());
-    this.loader.onScene = (scene, full) => {
-      showSceneStatus($('rvStatus'), scene.info);
-      if (full && !this.pivotSet && scene.info.focus > 0 && !this.current?.camera?.focal) { v.setPivotDistance(scene.info.focus); this.pivotSet = true; }
+    // one view, two models: only the loader of the model shown is active (the camera and section stay as they are)
+    this.beforeLoader = new ViewLoader(v, 'review', () => (this.model === 'before' ? this.sceneExtra() : null));
+    this.afterLoader = new ViewLoader(v, 'review-after',
+      () => (this.model === 'after' && this.compare?.ready() ? this.sceneExtra() : null), '/api/compare/scene');
+    for (const l of [this.beforeLoader, this.afterLoader]) {
+      l.onScene = (scene, full) => {
+        showSceneStatus($('rvStatus'), scene.info);
+        if (full && !this.pivotSet && scene.info.focus > 0 && !this.current?.camera?.focal) { v.setPivotDistance(scene.info.focus); this.pivotSet = true; }
+      };
+      l.onBusy = (b) => { if (l === this.loader) $('rvBusy').hidden = !b; };
+    }
+    this.beforeLoader.onError = (e) => this.toast(e.message, 5000);
+    this.afterLoader.onError = (e) => {
+      // the newer file was changed or closed a moment ago: back to this file's model until it is ready again
+      if (e.status === 409 && !/geometry|3D/.test(e.message)) { this.compare?.conflict(); this.setModel('before'); return; }
+      this.viewer.clearModel();
+      this.viewer.render();
+      this.toast(`The newer models could not be shown: ${e.message}`, 6000);
     };
-    this.loader.onBusy = (b) => { $('rvBusy').hidden = !b; };
-    this.loader.onError = (e) => this.toast(e.message, 5000);
     v.on('moved', () => {
       if (!this.moved) { this.moved = true; this.drawOverlay(); this.markChanged(); }
     });
@@ -224,6 +248,64 @@ export class ReviewScreen {
     this.drawOverlay();
     this.updateGizmo();
     this.loader.start();
+  }
+
+  // ---------- the model shown: this file's or the newer models ----------
+
+  /**
+   * Show this file's model ('before') or the newer models ('after') from the same camera, with the same section,
+   * markups, hidden objects and selection. The model shown stays until the other one has loaded.
+   */
+  setModel(m) {
+    if (m === 'after' && !this.compare?.ready()) {
+      if (this.compare?.has()) this.toast('The newer models are still opening: they can be shown in a moment.', 3000);
+      m = 'before';
+    }
+    if (m !== 'after') m = 'before';
+    if (m === this.model) { this.renderModel(); return; }
+    const from = this.loader;
+    this.model = m;
+    this.afterFile = m === 'after' ? this.compare.afterFile() : null;
+    from?.stop();
+    // properties shown were of the other model's object
+    this.propsToken = (this.propsToken || 0) + 1;
+    $('rvProps').hidden = true;
+    this.renderModel();
+    if (this.viewer && this.started && !$('reviewWorkspace').hidden) this.loader.start();
+  }
+
+  /** The newer models were added, changed or closed. */
+  afterChanged() {
+    if (this.model === 'after' && (!this.compare.ready() || this.compare.afterFile() !== this.afterFile)) {
+      // closed, or another file is opening: this file's model until then
+      const reopen = this.compare.ready();
+      this.setModel('before');
+      if (reopen) this.setModel('after');
+    } else if (this.wantAfter && this.compare.ready()) {
+      this.wantAfter = false;
+      this.setModel('after');
+    }
+    this.renderModel();
+  }
+
+  /** The Before / After switch and the label over the view. */
+  renderModel() {
+    const has = !!this.compare?.has();
+    const ready = !!this.compare?.ready();
+    $('rvModelSeg').hidden = !has;
+    for (const b of document.querySelectorAll('#rvModelSeg [data-model]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.model === this.model));
+      if (b.dataset.model === 'after') {
+        b.disabled = !ready;
+        b.title = ready ? 'The newer models, from this same view and section (T switches)' : 'The newer models are still opening';
+      }
+    }
+    const badge = $('rvModelBadge');
+    badge.hidden = !has;
+    badge.classList.toggle('after', this.model === 'after');
+    badge.innerHTML = this.model === 'after'
+      ? `<b>After</b> · ${esc(this.compare.afterName())}`
+      : `<b>Before</b> · ${esc(this.doc?.name || '')}`;
   }
 
   // ---------- viewpoints ----------
@@ -536,6 +618,7 @@ export class ReviewScreen {
       section: this.captureSection(), sectionPanel: this.sec.panel,
       tree: this.tree.state(), treeOpen: this.treeOpen,
       detail: detailLevel(), ghost: $('rvGhost').checked, markups: $('rvShowMarkups').checked,
+      model: this.model,
     };
   }
 
@@ -565,6 +648,9 @@ export class ReviewScreen {
     if (typeof r.detail === 'string' && r.detail in DETAIL) setDetailLevel(r.detail);
     if (typeof r.ghost === 'boolean') { $('rvGhost').checked = r.ghost; this.viewer?.setOptions({ ghost: r.ghost }); }
     if (typeof r.markups === 'boolean') $('rvShowMarkups').checked = r.markups;
+    // the newer models: shown once they are open again (the progress file opens them after this)
+    this.wantAfter = r.model === 'after';
+    if (this.wantAfter && this.compare?.ready()) { this.wantAfter = false; this.setModel('after'); }
     this.pendingRestore = r;
   }
 
@@ -606,6 +692,14 @@ export class ReviewScreen {
       return;
     }
     try {
+      if (this.model === 'after') {
+        // an object of the newer models: its own properties; the same object in this file's tree is what is selected
+        const { detail, before } = await api.getJson(`/api/compare/fragments/${frag}`);
+        if (token !== this.propsToken) return;
+        this.showPropsDetail(detail, before ? 'after' : 'new');
+        if (before) await this.tree.pick(before.node, add, before.path, this.treeOpen);
+        return;
+      }
       const d = await api.getJson(`/api/fragments/${frag}`);
       if (token !== this.propsToken) return;
       const node = d.path.length ? d.path[d.path.length - 1].node : d.summary.node;
@@ -628,6 +722,15 @@ export class ReviewScreen {
   async showProps(node) {
     const token = ++this.propsToken;
     try {
+      if (this.model === 'after') {
+        // the object as it is in the newer models; this file's, when it is not in them
+        const m = await api.getJson(`/api/compare/mapped/${node}`);
+        if (token !== this.propsToken) return;
+        if (m.detail) { this.showPropsDetail(m.detail, 'after'); return; }
+        const d = await api.getJson(`/api/nodes/${node}`);
+        if (token === this.propsToken) this.showPropsDetail(d, 'gone');
+        return;
+      }
       const d = await api.getJson(`/api/nodes/${node}`);
       if (token === this.propsToken) this.showPropsDetail(d);
     } catch (e) {
@@ -635,8 +738,11 @@ export class ReviewScreen {
     }
   }
 
-  /** The properties panel over the view, for an object (from /api/nodes or /api/fragments). */
-  showPropsDetail(d) {
+  /**
+   * The properties panel over the view, for an object (from /api/nodes or /api/fragments). from: 'after' (as it is
+   * in the newer models), 'new' (only in the newer models) or 'gone' (this file's, not in the newer models).
+   */
+  showPropsDetail(d, from = '') {
     const m = d.summary;
     const kv = (k, v) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
     const id = (k, v) => (v ? `<dt>${k}</dt><dd><span class="id-row"><span>${esc(v)}</span><button class="copy" data-copy="${esc(v)}" data-what="${k}">Copy</button></span></dd>` : '');
@@ -644,7 +750,12 @@ export class ReviewScreen {
     $('rvPropsTitle').textContent = m.label || m.name || d.path?.at(-1)?.name || 'Properties';
     $('rvPropsTitle').title = (d.path || []).map((p) => p.name).join(' › ');
     this.propsData = d;
-    $('rvPropsBody').innerHTML = `${n > 1 ? `<p class="muted small pad">${n.toLocaleString('en')} objects selected; showing the last one picked.</p>` : ''}
+    const where = {
+      after: `As it is in the newer models (${esc(this.compare?.afterName() || 'After')}).`,
+      new: 'Only in the newer models: it is not in this file, so it cannot be selected in the tree.',
+      gone: 'This file\'s object: it is not in the newer models.',
+    }[from];
+    $('rvPropsBody').innerHTML = `${where ? `<p class="props-from ${from}">${where}</p>` : ''}${n > 1 ? `<p class="muted small pad">${n.toLocaleString('en')} objects selected; showing the last one picked.</p>` : ''}
       <dl class="kv">${kv('Model file', m.model)}${kv('Category', m.category)}${kv('Family', m.family)}${kv('Type', m.typeName)}${kv('Level', m.level)}${kv('Layer', m.layer)}
       ${id('Element ID', m.elementId)}${id('IFC GUID', m.ifcGuid)}${kv('Workset', d.workset)}</dl>
       <input class="prop-filter" id="rvPropFilter" type="search" placeholder="Filter properties" value="${esc(this.propFilter || '')}">
@@ -1156,6 +1267,7 @@ export class ReviewScreen {
   // ---------- wiring ----------
 
   bindUi() {
+    for (const b of document.querySelectorAll('#rvModelSeg [data-model]')) b.onclick = () => this.setModel(b.dataset.model);
     $('rvSearch').oninput = () => this.renderList();
     $('rvList').onclick = (e) => {
       const f = e.target.closest('[data-folder]');
@@ -1361,6 +1473,7 @@ export class ReviewScreen {
     else if (k === 'b') this.setSectionMode(this.sec.mode === 'box' ? 'off' : 'box');
     else if (k === 'm') { $('rvShowMarkups').checked = !$('rvShowMarkups').checked; this.drawOverlay(); }
     else if (k === 'n') { const v = this.saveNew(); this.toast(`Saved as "${v.name}"`); }
+    else if (k === 't' && !e.repeat && this.compare?.has()) this.setModel(this.model === 'after' ? 'before' : 'after');
     else if (e.key === 'F2' && this.current) this.rename(this.current.id);
     else return false;
     return true;

@@ -22,7 +22,10 @@ public static class NavisXml
     /// Navisworks Manage 2027 refused that file ("The import failed").
     /// </summary>
     public const string SchemaLocation = "http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd";
-    public const string RootFolder = "Eagles Clash Viewer review";
+    public const string RootFolder = "NavisEagles review";
+
+    /// <summary>The folder's name from 0.9 (Eagles Clash Viewer): read back as ours too.</summary>
+    const string PrevRootFolder = "Eagles Clash Viewer review";
 
     /// <summary>The top folder's name before version 0.9, still recognised when its XML is read back.</summary>
     const string OldRootFolder = "Clash Viewer review";
@@ -517,7 +520,7 @@ public static class NavisXml
                     case "animation":
                         string name = (string?)e.Attribute("name") ?? "";
                         // our own export's folder is left out, so a round trip keeps the same folders
-                        bool ours = folders.Count == 0 && (name == RootFolder || name == OldRootFolder) && e.Name.LocalName == "viewfolder";
+                        bool ours = folders.Count == 0 && (name == RootFolder || name == PrevRootFolder || name == OldRootFolder) && e.Name.LocalName == "viewfolder";
                         Walk(e, ours ? folders : folders.Append(name).ToList());
                         break;
                     case "view":

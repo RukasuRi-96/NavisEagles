@@ -27,8 +27,8 @@ export async function decode(file) {
     text = await file.text();   // a file someone saved uncompressed
   }
   let data;
-  try { data = JSON.parse(text); } catch { throw new Error('This is not a progress file of Eagles Clash Viewer.'); }
-  if (data?.format !== FORMAT) throw new Error('This is not a progress file of Eagles Clash Viewer.');
+  try { data = JSON.parse(text); } catch { throw new Error('This is not a progress file of NavisEagles.'); }
+  if (data?.format !== FORMAT) throw new Error('This is not a progress file of NavisEagles.');
   if (data.version > 1) throw new Error('This progress file was saved by a newer version: use Update, then open it again.');
   return data;
 }

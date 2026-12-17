@@ -234,6 +234,16 @@ public sealed partial class ViewerApi : IDisposable
         /// <summary>Selection tree nodes hidden, or drawn see-through, with everything under them.</summary>
         public VisibilityStep[]? Visibility { get; init; }
         public int[]? SelectNodes { get; init; }
+
+        /// <summary>The same request with other nodes hidden, see-through or selected.</summary>
+        public SceneRequest With(VisibilityStep[]? visibility, int[]? selectNodes) => new()
+        {
+            Channel = Channel, Position = Position, Direction = Direction, Up = Up, Orthographic = Orthographic, Fov = Fov,
+            Height = Height, Aspect = Aspect, Planes = Planes, BoxMin = BoxMin, BoxMax = BoxMax, AroundMin = AroundMin,
+            AroundMax = AroundMax, ItemsOnly = ItemsOnly, Clash = Clash, Clashes = Clashes, Budget = Budget, MinSize = MinSize,
+            All = All, Skip = Skip, SelectedOnly = SelectedOnly, Origin = Origin, Format = Format, Have = Have,
+            Visibility = visibility, SelectNodes = selectNodes,
+        };
     }
 
     ApiResponse Scene(NwdDocument d, SceneRequest q)

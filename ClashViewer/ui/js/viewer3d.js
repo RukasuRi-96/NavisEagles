@@ -185,7 +185,7 @@ export class Viewer3D {
     this.items = [];
     this.context = [];
     this.halfHeight = 5;    // orthographic view: half the height at zoom 1
-    this.listeners = { pick: [], history: [], idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], boxchange: [], boxdone: [], planechange: [], planedone: [], lost: [] };
+    this.listeners = { pick: [], history: [], idle: [], moved: [], resize: [], render: [], markerclick: [], pivot: [], aimed: [], boxchange: [], boxdone: [], planechange: [], planedone: [], lost: [] };
     // the graphics card gave up (most often: out of memory, with Detail: All objects on a big model)
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.emit('lost'); });
     this.noFly = false;      // a view that follows another (Compare) does not fly by itself
@@ -1697,6 +1697,8 @@ export class Viewer3D {
     this.controls.target.copy(target);
     this.controls.update();
     this.applying = false;
+    // (not a move: the view looks the same; a view following this one takes up the new orbit point)
+    this.emit('aimed');
   }
 
   /** The current camera, in model coordinates, as the API expects it. */
@@ -1862,6 +1864,28 @@ Viewer3D.unit = 1;
  * Cameras for one clash. focus: a close view of the two items from the direction of the Navisworks
  * viewpoint; saved: the Navisworks viewpoint itself (null when the clash has none).
  */
+/** Whether two views use the same model origin, so a camera can be copied from one to the other. */
+export const sameOrigin = (a, b) => a.hasOrigin && b.hasOrigin && a.origin.every((v, k) => v === b.origin[k]);
+
+/**
+ * Two views of the same place (the clash report's model and the newer models', side by side): while when()
+ * holds, moving either moves the other, and both orbit about the same point.
+ */
+export function linkViews(a, b, when) {
+  let busy = false;
+  const follow = (from, to) => () => {
+    if (busy || !when() || !sameOrigin(from, to)) return;
+    busy = true;
+    try { to.copyView(from); } finally { busy = false; }
+  };
+  a.on('moved', follow(a, b));
+  b.on('moved', follow(b, a));
+  a.on('aimed', follow(a, b));
+  b.on('aimed', follow(b, a));
+  a.on('pivot', () => { if (when() && sameOrigin(a, b)) b.pivot = a.pivot?.clone() ?? null; });
+  b.on('pivot', () => { if (when() && sameOrigin(a, b)) a.pivot = b.pivot?.clone() ?? null; });
+}
+
 export function clashCameras(viewer, detail) {
   const vp = detail && detail.viewpoint;
   const point = detail.point;

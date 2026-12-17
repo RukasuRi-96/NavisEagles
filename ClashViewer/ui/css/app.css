@@ -317,30 +317,34 @@ tr.group:hover td { background: #eef3fa; }
 .viewer-caption b { text-transform: uppercase; letter-spacing: .05em; }
 .viewer.after .viewer-caption { background: rgba(21, 101, 192, .88); }
 .viewers.compare .viewer-tools { top: 30px; }
-.after-empty { position: absolute; inset: 22px 0 0; display: grid; place-items: center; text-align: center; padding: 20px; background: rgba(247, 249, 251, .92); z-index: 3; }
-.after-empty > div { max-width: 300px; }
-.after-empty p { margin: 6px 0 12px; }
-.viewer.after.drop .after-empty, .viewer.after.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
+.viewer.after.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
 canvas.on-handle { cursor: grab; }
 
-/* Compare: the two files, and what became of the clashes */
-.workspace.compare { grid-template-columns: 220px minmax(380px, 0.9fr) minmax(560px, 1.7fr); grid-template-rows: auto minmax(0, 1fr); }
-.compare-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 0; }
-.compare-bar[hidden] { display: none; }
-.slot { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 8px; border-radius: 6px; border: 1px dashed transparent; }
-.slot.after { border-color: var(--line-strong); }
-.slot.drop { border-color: var(--accent); background: var(--accent-soft); }
-.slot-tag { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #fff; background: #3c4a5a; border-radius: 4px; padding: 2px 6px; }
-.slot.after .slot-tag { background: var(--accent); }
-.slot-file { display: flex; flex-direction: column; min-width: 0; max-width: 320px; }
+/* The newer models ("After"): a slot in the top bar, the outcome of each clash, and views side by side */
+.workspace.compare { grid-template-columns: 220px minmax(380px, 0.9fr) minmax(560px, 1.7fr); }
+.after-slot { display: flex; align-items: center; min-width: 0; margin-left: 4px; }
+.after-slot[hidden], .after-file[hidden] { display: none; }
+.after-slot.drop { outline: 2px dashed #9cc6f5; outline-offset: 3px; border-radius: 6px; }
+.after-file { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.slot-tag { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #fff; background: var(--accent); border-radius: 4px; padding: 2px 6px; }
+.slot-file { display: flex; flex-direction: column; min-width: 0; max-width: 260px; line-height: 1.2; }
 .slot-file b, .slot-file small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slot-file small { color: var(--muted); font-size: 11px; }
-.slot-arrow { color: var(--muted); font-size: 18px; }
+.slot-file small { color: #aebbc9; font-size: 11px; }
+.slot-file small.error-text { color: #ffb4a8; }
+.topbar .small-btn { padding: 2px 8px; }
 .cmp-progress { display: flex; align-items: center; gap: 8px; }
-.cmp-progress .progress { width: 160px; margin: 0; }
+.cmp-progress .progress { width: 90px; margin: 0; }
 .cmp-progress[hidden] { display: none; }
-.cmp-counts { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
-.cmp-counts .warn { color: var(--active); font-size: 12px; }
+.now-chips { margin-top: 5px; }
+.now-chips[hidden] { display: none; }
+.now-chips .label { font-size: 12px; color: var(--muted); align-self: center; margin-right: 2px; }
+.now-chips .warn { color: var(--active); font-size: 12px; align-self: center; }
+.view-viewers { flex: 1; min-height: 0; }
+.model-badge { position: absolute; left: 8px; top: 8px; z-index: 3; font-size: 11px; color: #fff; background: rgba(31, 42, 55, .82); border-radius: 4px; padding: 2px 8px; pointer-events: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-badge[hidden] { display: none; }
+.model-badge.after { background: rgba(21, 101, 192, .9); }
+.model-badge b { text-transform: uppercase; letter-spacing: .05em; }
+.rv-model[hidden], .cmp-seg[hidden] { display: none; }
 .now { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .now .dot, .chip .ndot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .n-Resolved { background: #2e7d32; } .n-Clashing { background: #d32f2f; } .n-UnderTolerance { background: #f9a825; }
@@ -367,12 +371,12 @@ canvas.on-handle { cursor: grab; }
 .bp-faces button:hover { border-color: var(--accent); background: var(--accent-soft); }
 .bp-step select { font-size: 12px; }
 .box-panel p { margin: 6px 0 0; }
-body.drop-hint.drop-after::after { content: "Drop it on the After view to check the clashes against it, or anywhere else to open it as the clash report"; background: rgba(227, 238, 251, .3); place-items: start center; padding-top: 80px; font-size: 15px; pointer-events: none; }
+body.drop-hint.drop-after::after { content: "Drop it on Newer model (top) or the After view to check the clashes against it, or anywhere else to open it as the clash report"; background: rgba(227, 238, 251, .3); place-items: start center; padding-top: 80px; font-size: 15px; pointer-events: none; }
 .multi-list.with-now li { grid-template-columns: 14px 64px 62px 118px minmax(0, 1fr); }
 /* Compare: each view is half as wide, so its status sits above the legend instead of beside it */
 .viewers.compare .viewer-status { right: auto; left: 10px; bottom: 36px; max-width: calc(100% - 20px); }
 .viewers.compare .viewer.after .viewer-status { bottom: 8px; }
-.slot-warn { border: 0; background: none; padding: 0; font: inherit; color: var(--active); cursor: pointer; }
+.slot-warn { border: 0; background: none; padding: 0; font: inherit; color: #ffcf7a; cursor: pointer; }
 .slot-warn:hover { text-decoration: underline; }
 
 /* review: comments, section planes and markups, exported for Navisworks */
@@ -516,3 +520,6 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .rv-props .id-row { display: flex; align-items: flex-start; gap: 6px; }
 .rv-props .id-row > span { min-width: 0; overflow-wrap: anywhere; }
 .rv-props .copy { flex: none; white-space: nowrap; }
+.props-from { margin: 6px 8px 2px; padding: 4px 8px; border-radius: 4px; font-size: 11px; background: #e3eefb; color: #0d47a1; }
+.props-from.new { background: #e8f5e9; color: #1b5e20; }
+.props-from.gone { background: #fff3e0; color: #8a4b00; }

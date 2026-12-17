@@ -176,9 +176,31 @@ public sealed partial class ViewerApi
                     item2 = Item(n2, why2),
                 });
             }
+            case "fragments" when seg.Length == 4 && int.TryParse(seg[3], out int frag):
+            {
+                if (a.Fragments is not { } frs || frag < 0 || frag >= frs.Count) return ApiResponse.Error(404, "No such object.");
+                int obj = ObjectOf(a, frs.Node[frag]);
+                return ApiResponse.Json(new { detail = NodeDetail(a, obj), before = BeforeOf(cmp, obj) });
+            }
+            case "nodes" when seg.Length == 4 && int.TryParse(seg[3], out int one):
+                return one >= 0 && one < a.Tree.Count ? ApiResponse.Json(NodeDetail(a, one)) : ApiResponse.Error(404, "No such object.");
+            case "mapped" when seg.Length == 4 && int.TryParse(seg[3], out int bnode):
+            {
+                // an object of the clash report's selection tree, as it is in the newer models (null: not there)
+                if (bnode < 0 || bnode >= cmp.Before.Tree.Count) return ApiResponse.Error(404, "No such object.");
+                var to = Mappers(cmp).ToAfter.Map(bnode);
+                return ApiResponse.Json(new { detail = to.Length > 0 ? NodeDetail(a, to[0]) : null, count = to.Length });
+            }
             case "scene" when method == "POST":
             {
                 var q = JsonSerializer.Deserialize<SceneRequest>(body ?? [], JsonOptions) ?? new SceneRequest();
+                // what is hidden, see-through or selected names nodes of the clash report's tree: the same objects in the newer one
+                if (q.Visibility is { Length: > 0 } || q.SelectNodes is { Length: > 0 })
+                {
+                    var (fwd, _) = Mappers(cmp);
+                    q = q.With(q.Visibility?.Select(v => v with { Nodes = v.Nodes == null ? null : fwd.Map(v.Nodes) }).ToArray(),
+                        q.SelectNodes == null ? null : fwd.Map(q.SelectNodes));
+                }
                 if (q.Position is not { Length: 3 } || q.Direction is not { Length: 3 } || q.Up is not { Length: 3 })
                     return ApiResponse.Error(400, "Camera missing.");
                 if (a.Geometry == null)
@@ -196,6 +218,33 @@ public sealed partial class ViewerApi
             }
         }
         return ApiResponse.Error(404, "Not found");
+    }
+
+    TreeMapper? toAfter, toBefore;
+    ClashComparer? mappersOf;
+
+    /// <summary>Finding the objects of one file's selection tree in the other's (made once for each comparison).</summary>
+    (TreeMapper ToAfter, TreeMapper ToBefore) Mappers(ClashComparer cmp)
+    {
+        lock (compareGate)
+        {
+            if (mappersOf != cmp || toAfter == null || toBefore == null)
+            {
+                toAfter = new TreeMapper(cmp.Before, cmp.After, cmp.Matcher);
+                toBefore = new TreeMapper(cmp.After, cmp.Before);
+                mappersOf = cmp;
+            }
+            return (toAfter, toBefore);
+        }
+    }
+
+    /// <summary>An object of the newer file in the clash report's tree: its node and path there, or null when it is only in the newer file.</summary>
+    object? BeforeOf(ClashComparer cmp, int afterNode)
+    {
+        var nodes = Mappers(cmp).ToBefore.Map(afterNode);
+        if (nodes.Length == 0) return null;
+        var b = cmp.Before;
+        return new { node = nodes[0], path = b.Tree.PathTo(nodes[0]).Select(n => new { node = n, name = TreeName(b, n) }) };
     }
 
     /// <summary>The outcome of each clash for the Excel and CSV exports, once the newer file is checked; null before.</summary>

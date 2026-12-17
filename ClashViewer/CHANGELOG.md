@@ -1,8 +1,22 @@
-# Changes to Eagles Clash Viewer
+# Changes to NavisEagles
 
 Each section below is shown in the program's **Update** window, so keep it short and written for engineers.
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
+
+## 0.10.0
+
+### Now called NavisEagles
+- A new name, with the same eagle icon. The program file and folder keep their names, so **Update** works as before.
+
+### Newer models in every tab
+- The Compare tab is gone. Add the NWD with the newer models with **＋ Newer model…** at the top (or drop it there), from any tab. Its name stays at the top, with **Change…** and **✕** to close it.
+- Only once a newer file is added are the clashes checked against it (*Resolved*, *Still clashing* and so on), the same check as before. Until then the program looks as it did.
+- **Clashes:** *Before & after* shows the clash report's model and the newer models side by side, moving together; *Before* shows the clash report's alone. **T** switches. The Now column, counts and filters stay either way.
+- **Viewpoints:** *Before & after* shows each saved viewpoint in both files side by side, with its section planes and markups, moving together.
+- **Review:** one model at a time. *Model › Before / After* (or **T**) swaps the model in a moment, from the same view, keeping the section planes or box, the markups and what is hidden or selected. In select mode, an object of the newer models shows its properties as they are there.
+- A progress file keeps the newer file and which model each tab showed.
+- *Export XML for Navisworks* now puts the review viewpoints in a folder called *NavisEagles review*; XML from earlier versions still reads back.
 
 ## 0.9.2
 

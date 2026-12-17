@@ -1,5 +1,5 @@
 import * as api from './api.js';
-import { Viewer3D, parseScene, clashCameras, setFileBackground } from './viewer3d.js';
+import { Viewer3D, parseScene, clashCameras, setFileBackground, linkViews, sameOrigin } from './viewer3d.js';
 import { ViewLoader, showSceneStatus, bindDetailSelect, detailLevel, DETAIL } from './loader.js';
 import { ViewsScreen } from './views.js';
 import { ReviewScreen } from './review.js';
@@ -8,7 +8,7 @@ import { propsHtml } from './props.js';
 import * as progress from './session.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
-// what became of a clash in the newer file (Compare)
+// what became of a clash in the newer models
 const NOW = ['Resolved', 'UnderTolerance', 'Clashing', 'Deleted', 'NotChecked', 'Pending'];
 const NOW_LABEL = { Resolved: 'Resolved', Clashing: 'Still clashing', UnderTolerance: 'Under tolerance', Deleted: 'Deleted', NotChecked: 'Not checked', Pending: 'Checking…' };
 const NOW_TIP = {
@@ -78,7 +78,8 @@ const state = {
   pivotSet: false,
   // see-through, for one clash and for several shown together (where the items are often inside the building)
   ghost: { one: false, many: true },
-  // Compare: the newer file, and what became of each clash in it
+  // the newer models ("After"): open on every screen once added; what became of each clash in them
+  compareView: store.get('compareView', 'both'),   // Clashes and Viewpoints: 'before' alone, or 'both' side by side
   compare: {
     status: null,           // the last /api/compare/status
     results: new Map(),     // clash id → its outcome
@@ -93,14 +94,15 @@ const state = {
   markerRadius: 0.05,       // the size of the clash point's dot
 };
 
-const comparing = () => state.screen === 'compare';
-// the clash list and its 3D view are on screen (Clashes, or Compare)
-const onClashScreen = () => state.screen === 'clashes' || state.screen === 'compare';
+// the clash list and its 3D view are on screen
+const onClashScreen = () => state.screen === 'clashes';
 // model units per metre (3.28 in a file in feet)
 const units = () => state.doc?.unitsPerMetre || 1;
 const compareState = () => state.compare.status?.state || 'none';
-// a newer file is open (or opening) in Compare
-const hasAfter = () => comparing() && compareState() !== 'none';
+// newer models are open (or opening): the list says what became of each clash
+const hasAfter = () => !['none', 'error'].includes(compareState());
+// Clashes shows the newer models' view next to the clash report's
+const comparing = () => onClashScreen() && hasAfter() && state.compareView === 'both';
 // the clashes can be looked at in the newer file (it is open and lined up)
 const afterReady = () => compareState() === 'ready' || compareState() === 'checking';
 function nowOf(r) {
@@ -112,7 +114,7 @@ let viewer = null;
 let navLoader = null;
 let views = null;
 let review = null;   // the Review screen: comments, section cuts and markups
-let afterViewer = null;   // Compare: the newer file, next to the clash report
+let afterViewer = null;   // the newer models, next to the clash report
 let afterLoader = null;
 
 // ---------- helpers ----------
@@ -181,7 +183,7 @@ function setScreen(name) {
   $('workspace').hidden = name === 'views' || name === 'review';
   $('viewsWorkspace').hidden = name !== 'views';
   $('reviewWorkspace').hidden = name !== 'review';
-  setCompareLayout(name === 'compare');
+  setCompareLayout(comparing());
   if (name === 'views') {
     navLoader?.stop();
     afterLoader?.stop();
@@ -196,8 +198,6 @@ function setScreen(name) {
     views.hide();
     review?.hide();
     viewer?.resize();
-    // the Now column and filter are only in Compare
-    if ((was === 'compare') !== (name === 'compare') && state.results.length) { renderFilters(); renderTable(); }
     if (isMulti()) showMulti();
     else if (state.viewMode === 'navis' && state.current) showNavisworksView();
     // the clash was picked while another screen showed (a progress file opened there)
@@ -211,24 +211,42 @@ function setScreen(name) {
   renderLabels();
 }
 
-/** Compare: the two files above the lists, and the newer file's 3D view next to the clash report's. */
+/** Clashes, Before & after: the newer models' 3D view next to the clash report's. */
 function setCompareLayout(on) {
+  const was = !$('viewerAfter').hidden;
   $('workspace').classList.toggle('compare', on);
-  $('compareBar').hidden = !on;
   $('viewers').classList.toggle('compare', on);
   $('viewerAfter').hidden = !on;
   $('beforeCaption').hidden = !on;
-  $('groupNow').hidden = !on;
-  if (on) {
-    ensureAfterViewer();
-    renderCompareBar();
-    pollCompare();
-  } else {
+  if (on) ensureAfterViewer();
+  else {
     afterLoader?.stop();
     afterViewer?.clear();
     afterViewer?.render();
   }
   placeBoxPanel();
+  return was !== on;
+}
+
+/** Show the clash report's model alone, or the newer models next to it ('before' or 'both'), in Clashes and Viewpoints. */
+function setCompareView(v) {
+  state.compareView = v === 'before' ? 'before' : 'both';
+  store.set('compareView', state.compareView);
+  renderCompareSwitches();
+  if (onClashScreen() && setCompareLayout(comparing())) {
+    viewer?.resize();
+    afterViewer?.resize();
+    if (comparing()) syncAfter();
+  }
+  views?.afterChanged();
+}
+
+/** The Before / Before & after switches of Clashes and Viewpoints, shown once there are newer models. */
+function renderCompareSwitches() {
+  for (const seg of document.querySelectorAll('.cmp-seg')) {
+    seg.hidden = !hasAfter();
+    for (const b of seg.querySelectorAll('[data-cmp]')) b.setAttribute('aria-pressed', String(b.dataset.cmp === state.compareView));
+  }
 }
 
 async function pollStatus() {
@@ -298,7 +316,7 @@ async function loadDoc() {
   // what could not be read stays one click away after the message has gone
   $('fileInfo').querySelector('.file-warn')?.addEventListener('click', () => toast(doc.warnings.join(' '), 15000));
   $('viewCount').textContent = doc.views;
-  document.title = `${doc.name} - Eagles Clash Viewer`;
+  document.title = `${doc.name} - NavisEagles`;
   if (!doc.tests.length && doc.views) state.screen = 'views';
   show('workspace');
   if (!viewer) initViewer();
@@ -311,6 +329,9 @@ async function loadDoc() {
   await views.reset(doc.views);
   review.reset(doc);
   setScreen(state.screen);
+  renderAfterSlot();
+  // newer models may be open already (kept from the clash report opened before): checked again against this one
+  pollCompare();
   renderTests();
   // not every clash could be read: say so where the tests are listed, not only in the note at the top
   const clashWarn = $('clashWarn');
@@ -505,7 +526,7 @@ function renderFilters() {
 }
 
 // grouped by Now only in Compare (the clash group elsewhere)
-const groupKey = () => (state.groupBy === 'now' && !comparing() ? 'group' : state.groupBy);
+const groupKey = () => (state.groupBy === 'now' && !hasAfter() ? 'group' : state.groupBy);
 
 const COLUMNS = [
   { key: 'now', label: 'Now', width: 118, compare: true, sort: (r) => NOW.indexOf(nowOf(r)) },
@@ -848,8 +869,18 @@ function initViewer() {
   navLoader.onBusy = (b) => { $('viewerBusy').hidden = !b; };
   navLoader.onError = (e) => { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; };
   applyViewOptions();
-  views = new ViewsScreen({ toast });
-  review = new ReviewScreen({ toast, toggleFull, onCount: (n) => { $('reviewCount').textContent = n ? String(n) : ''; } });
+  const compareHooks = {
+    shown: () => hasAfter() && state.compareView === 'both',
+    has: hasAfter,
+    ready: afterReady,
+    state: compareState,
+    afterName: () => state.compare.status?.name || '',
+    afterFile: () => state.compare.status?.file || '',
+    beforeName: () => state.doc?.name || '',
+    conflict: () => pollCompare(),
+  };
+  views = new ViewsScreen({ toast, compare: compareHooks });
+  review = new ReviewScreen({ toast, toggleFull, compare: compareHooks, onCount: (n) => { $('reviewCount').textContent = n ? String(n) : ''; } });
   updateModeButtons();
   viewer.on('render', renderLabels);
   bindMarkerPicking(viewer, $('canvas3d'), $('markerTip'));
@@ -1498,7 +1529,7 @@ function ensureAfterViewer() {
     $('afterMsg').textContent = e.message;
     $('afterMsg').hidden = false;
   };
-  linkViews(viewer, afterViewer);
+  linkViews(viewer, afterViewer, comparing);
   bindMarkerPicking(afterViewer, $('canvasAfter'), $('markerTipAfter'));
   bindBoxEvents(afterViewer);
   applyViewOptions();
@@ -1529,21 +1560,6 @@ function afterRequest() {
   return { clash: d.summary.id, ...box, aroundMin: around.min, aroundMax: around.max };
 }
 
-const sameOrigin = (a, b) => a.hasOrigin && b.hasOrigin && a.origin.every((v, k) => v === b.origin[k]);
-
-/** The two views of Compare move together: moving either moves the other. */
-function linkViews(a, b) {
-  let busy = false;
-  const follow = (from, to) => () => {
-    if (busy || !comparing() || !sameOrigin(from, to)) return;
-    busy = true;
-    try { to.copyView(from); } finally { busy = false; }
-  };
-  a.on('moved', follow(a, b));
-  b.on('moved', follow(b, a));
-  a.on('pivot', () => { if (comparing() && sameOrigin(a, b)) b.pivot = a.pivot?.clone() ?? null; });
-  b.on('pivot', () => { if (comparing() && sameOrigin(a, b)) a.pivot = b.pivot?.clone() ?? null; });
-}
 
 /** The newer file's view looks where the clash report's does (after the latter moved without telling). */
 function followBefore() {
@@ -1567,27 +1583,28 @@ function syncAfter() {
   if (afterReady()) afterLoader.start(); else afterViewer.render();
 }
 
-/** The file slots, progress and outcome counts above the lists. */
-function renderCompareBar() {
+/** The newer models in the top bar (with their progress), the switches and the outcome counts. */
+function renderAfterSlot() {
   const st = state.compare.status || { state: 'none' };
   const has = st.state !== 'none';
-  $('cmpBeforeName').textContent = state.doc?.name || '';
-  $('cmpBeforeName').title = state.doc?.file || '';
-  $('cmpAfterName').textContent = has ? st.name : 'No newer file yet';
-  $('cmpAfterName').title = st.file || '';
+  $('afterSlot').hidden = !state.doc;
+  $('btnAfterAdd').hidden = has;
+  $('afterFile').hidden = !has;
+  $('afterName').textContent = has ? st.name : '';
+  $('afterName').title = st.file || '';
   const note = {
-    none: 'The NWD with the newer models',
+    none: '',
     loading: 'Opening…',
     waiting: 'Waiting for the clash report',
     checking: 'Checking the clashes…',
-    ready: `${st.total} clash${st.total === 1 ? '' : 'es'} checked`,
+    ready: st.total ? `${st.total} clash${st.total === 1 ? '' : 'es'} checked` : 'Newer models',
     error: st.error || 'Could not be read',
   }[st.state] || '';
-  $('cmpAfterNote').textContent = note;
-  $('cmpAfterNote').title = st.state === 'ready' && st.alignmentItems
+  $('afterNote').textContent = note;
+  $('afterNote').title = st.state === 'ready' && st.alignmentItems
     ? `The two files were lined up on ${st.aligned} of the ${st.alignmentItems} clash items found in both.${st.superseded ? ` ${st.superseded} older cop${st.superseded === 1 ? 'y' : 'ies'} of a model in the newer file ${st.superseded === 1 ? 'is' : 'are'} left out.` : ''}`
     : note;
-  $('cmpAfterNote').classList.toggle('error-text', st.state === 'error');
+  $('afterNote').classList.toggle('error-text', st.state === 'error');
   // what could not be read in the newer file, one click away (as for the clash report's file)
   const warns = has && st.state !== 'error' ? st.warnings || [] : [];
   if (warns.length) {
@@ -1597,21 +1614,24 @@ function renderCompareBar() {
     w.textContent = `⚠ ${warns.length === 1 ? '1 note' : `${warns.length} notes`}`;
     w.title = warns.join('\n');
     w.onclick = () => toast(warns.join(' '), 15000);
-    $('cmpAfterNote').append(' · ', w);
+    $('afterNote').append(' · ', w);
     if (state.compare.warnedFile !== st.file) { state.compare.warnedFile = st.file; toast(warns.join(' '), 10000); }
   }
-  $('btnCmpAfter').textContent = has ? 'Change…' : 'Choose newer NWD…';
-  $('btnCmpAfter').classList.toggle('primary', !has);
-  $('btnCmpClose').hidden = !has;
   const busy = st.state === 'loading' || st.state === 'checking';
   $('cmpProgress').hidden = !busy;
   if (busy) {
     $('cmpBar').style.width = `${Math.round((st.fraction || 0) * 100)}%`;
-    $('cmpStage').textContent = st.state === 'checking' && st.total ? `${st.done} of ${st.total}` : st.stage || '';
+    $('cmpProgress').title = st.state === 'checking' && st.total ? `${st.done} of ${st.total} clashes checked` : st.stage || '';
   }
-  $('afterEmpty').hidden = has && st.state !== 'error';
   $('afterCaption').textContent = has ? st.name : 'newer models';
+  $('groupNow').hidden = !hasAfter();
+  renderCompareSwitches();
   renderNowChips();
+  // the Clashes layout follows: the newer models' view appears next to the clash report's, or goes
+  if (onClashScreen() && state.doc && setCompareLayout(comparing())) {
+    viewer?.resize();
+    if (comparing()) syncAfter();
+  }
 }
 
 /** Counts of each outcome among the clashes listed; clicking one shows or hides those clashes. */
@@ -1620,7 +1640,9 @@ function renderNowChips() {
   if (!box) return;
   const st = state.compare.status;
   box.innerHTML = '';
-  if (!hasAfter() || st?.state !== 'ready') return;
+  box.hidden = !hasAfter() || st?.state !== 'ready';
+  if (box.hidden) return;
+  box.insertAdjacentHTML('beforeend', '<span class="label" title="What became of each clash in the newer models; click to show or hide them">Now:</span>');
   for (const k of NOW) {
     const n = state.results.filter((r) => nowOf(r) === k).length;
     if (!n) continue;
@@ -1656,18 +1678,31 @@ async function pollCompare() {
       const prev = state.compare.status;
       state.compare.status = st;
       const was = prev?.state || 'none';
+      const fileChanged = (st.file || '') !== (prev?.file || '');
       // another newer file, or the clash report opened again: what was found no longer holds
-      if (st.file !== prev?.file || (st.state !== was && !['checking', 'ready'].includes(st.state))) {
+      if (fileChanged || (st.state !== was && !['checking', 'ready'].includes(st.state))) {
         state.compare.results.clear();
         state.compare.details.clear();
       }
+      // newer models just added: show them (side by side, where the screen can)
+      if (st.file && fileChanged && st.state !== 'none') {
+        state.compareView = state.restoreCompareView || 'both';
+        state.restoreCompareView = null;
+        store.set('compareView', state.compareView);
+      }
       if (st.state === 'error' && was !== 'error') toast(st.error, 8000);
-      renderCompareBar();
+      if ((was === 'none') !== (st.state === 'none') || fileChanged) { renderFilters(); renderTable(); }
+      renderAfterSlot();
       const opened = afterReady() && !['checking', 'ready'].includes(was);
+      // the other screens can show the newer models once they are lined up with the clash report's
+      if (opened || st.state !== was || fileChanged) { views?.afterChanged(); review?.afterChanged(); }
       if (st.state === 'ready') {
         await loadCompareResults();
         redrawMarkers();
-        if (opened) syncAfter();
+        // (also when a view of the newer models was refused or dropped while they were opened again: it is
+        // asked for once more now that they are ready)
+        if (opened || (comparing() && afterViewer && !afterViewer.model.children.length)) syncAfter();
+        views?.afterChanged();
         return;
       }
       if (opened) syncAfter();
@@ -1686,7 +1721,7 @@ async function pollCompare() {
 async function loadCompareResults() {
   const list = await api.getJson('/api/compare/results');
   state.compare.results = new Map(list.map((c) => [c.id, c]));
-  renderCompareBar();
+  renderAfterSlot();
   renderTable();
   renderDetailsNow();
 }
@@ -1709,11 +1744,14 @@ async function closeAfter() {
   try { state.compare.status = await api.postJson('/api/compare/close', {}); } catch (e) { toast(e.message); return; }
   state.compare.results.clear();
   state.compare.details.clear();
-  renderCompareBar();
+  if (state.groupBy === 'now') state.groupBy = 'group';
+  renderAfterSlot();
   renderFilters();
   renderTable();
   renderDetailsNow();
   syncAfter();
+  views?.afterChanged();
+  review?.afterChanged();
 }
 
 // ---------- the section box ----------
@@ -1965,7 +2003,7 @@ function captureProgress() {
       camera: viewer && shown && viewer.hasOrigin ? viewer.cameraState() : null,
       box: state.box,
     },
-    compare: compareState() !== 'none' && state.compare.status?.file ? { after: state.compare.status.file } : null,
+    compare: compareState() !== 'none' && state.compare.status?.file ? { after: state.compare.status.file, view: state.compareView } : null,
     views: views.state(),
     review: review.state(),
     reviewViews: review.views,
@@ -2033,7 +2071,10 @@ async function applyProgress(s) {
     views.restore(s.views);
     if (s.review) review.restore(s.review);
     // (shown again even when it is already: Viewpoints and Review take up what was kept as they show)
-    setScreen(['clashes', 'views', 'compare', 'review'].includes(s.screen) ? s.screen : 'clashes');
+    // (a progress file from 0.9 or before may have been saved on the Compare screen: that is Clashes, side by side)
+    if (s.screen === 'compare') s.compare = { ...s.compare, view: 'both' };
+    if (s.compare?.view === 'before' || s.compare?.view === 'both') { state.compareView = s.compare.view; store.set('compareView', s.compare.view); renderCompareSwitches(); }
+    setScreen(['clashes', 'views', 'review'].includes(s.screen) ? s.screen : 'clashes');
     if (doc.tests.length) {
       // the test by name (the NWD may have been saved again since), else by its place
       let ti = c.test;
@@ -2055,7 +2096,11 @@ async function applyProgress(s) {
     }
     if (s.compare?.after && !(state.compare.status?.file && samePath(state.compare.status.file, s.compare.after))) {
       try {
-        if ((await api.postJson('/api/exists', { path: s.compare.after })).exists) { await api.openAfterPath(s.compare.after); if (!api.inHost) pollCompare(); }
+        if ((await api.postJson('/api/exists', { path: s.compare.after })).exists) {
+          state.restoreCompareView = s.compare.view === 'before' ? 'before' : null;
+          await api.openAfterPath(s.compare.after);
+          if (!api.inHost) pollCompare();
+        }
       } catch { /* the newer file is opened by hand */ }
     }
     const extra = merged.added || merged.replaced ? ` with ${merged.added + merged.replaced} review viewpoint${merged.added + merged.replaced === 1 ? '' : 's'} added or updated` : '';
@@ -2192,10 +2237,10 @@ function bind() {
     if (box) { state.pivotSet = true; viewer.fitModelBox(box); } else reloadInBox();
   };
   bindBoxPanel();
-  $('btnCmpAfter').onclick = chooseAfter;
-  $('btnCmpAfter2').onclick = chooseAfter;
-  $('btnCmpClose').onclick = closeAfter;
-  $('btnCmpBefore').onclick = () => $('btnOpen').click();
+  $('btnAfterAdd').onclick = chooseAfter;
+  $('btnAfterChange').onclick = chooseAfter;
+  $('btnAfterClose').onclick = closeAfter;
+  for (const b of document.querySelectorAll('.cmp-seg [data-cmp]')) b.onclick = () => setCompareView(b.dataset.cmp);
   window.addEventListener('resize', placeBoxPanel);
 
   bindMenu('exportMenu', () => {
@@ -2240,6 +2285,8 @@ function bind() {
       openAlone(state.selectedId);
       return;
     }
+    // T: the clash report's model alone, or the newer models next to it
+    if (e.key.toLowerCase() === 't' && !e.repeat && hasAfter()) { setCompareView(state.compareView === 'both' ? 'before' : 'both'); return; }
     if (state.screen === 'views') { views.key(e); return; }
     const k = e.key.toLowerCase();
     if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } else if (k === 'c') setViewMode('clash');
@@ -2253,33 +2300,33 @@ function bind() {
     }
   });
 
-  // drag and drop an NWD file; dragging anything else (such as selected text) shows no hint. In Compare,
-  // a file dropped on the After view or slot is the newer file; anywhere else it opens as the clash report.
+  // drag and drop an NWD file; dragging anything else (such as selected text) shows no hint. Once a clash
+  // report is open, a file dropped on Newer model (top) or an After view is the newer models; anywhere
+  // else it opens as the clash report.
   let depth = 0;
   const fileDrag = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-  const overAfter = (e) => comparing() && ['viewerAfter', 'cmpAfterSlot'].some((id) => {
+  const AFTER_TARGETS = ['afterSlot', 'viewerAfter', 'viewViewerAfter'];
+  const overAfter = (e) => !!state.doc && AFTER_TARGETS.some((id) => {
     const r = $(id).getBoundingClientRect();
     return r.width && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
   });
   const endDrag = () => {
     depth = 0;
     document.body.classList.remove('drop-hint', 'drop-after');
-    $('viewerAfter').classList.remove('drop');
-    $('cmpAfterSlot').classList.remove('drop');
+    for (const id of AFTER_TARGETS) $(id).classList.remove('drop');
   };
   window.addEventListener('dragenter', (e) => {
     if (!fileDrag(e)) return;
     e.preventDefault();
     if (++depth === 1) document.body.classList.add('drop-hint');
-    document.body.classList.toggle('drop-after', comparing() && !!state.doc);
+    document.body.classList.toggle('drop-after', !!state.doc);
   });
   window.addEventListener('dragleave', (e) => { if (fileDrag(e) && --depth <= 0) endDrag(); });
   window.addEventListener('dragover', (e) => {
     if (!fileDrag(e)) return;
     e.preventDefault();
     const after = overAfter(e);
-    $('viewerAfter').classList.toggle('drop', after);
-    $('cmpAfterSlot').classList.toggle('drop', after);
+    for (const id of AFTER_TARGETS) $(id).classList.toggle('drop', after);
   });
   window.addEventListener('dragend', endDrag);
   window.addEventListener('drop', (e) => {
@@ -2291,7 +2338,7 @@ function bind() {
     const ecv = [...files].find((f) => f.name.toLowerCase().endsWith(progress.EXTENSION));
     if (ecv) { openProgress(ecv); return; }
     if (after) {
-      if (!api.sendDroppedAfter(files)) toast('Use Choose newer NWD to choose the file.');
+      if (!api.sendDroppedAfter(files)) toast('Use Newer model at the top to choose the file.');
       return;
     }
     if (!api.sendDroppedFiles(files)) toast('Use the Open button to choose the file.');

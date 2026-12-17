@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Eagles Clash Viewer</title>
+  <title>NavisEagles</title>
   <link rel="icon" href="img/icon.png" type="image/png">
   <link rel="stylesheet" href="css/app.css">
   <script>window.__errors = []; window.addEventListener('error', (e) => window.__errors.push(String(e.message)));</script>
@@ -11,15 +11,24 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><img src="img/icon.png" alt=""><span>Eagles Clash Viewer</span></div>
+    <div class="brand"><img src="img/icon.png" alt=""><span>NavisEagles</span></div>
     <button id="btnOpen" class="btn primary" title="Open an NWD file (Ctrl+O)">Open NWD…</button>
     <div id="fileInfo" class="file-info"></div>
     <nav id="modes" class="modes" role="tablist" aria-label="Screens" hidden>
       <button role="tab" data-mode="clashes" aria-selected="true">Clashes</button>
       <button role="tab" data-mode="views" aria-selected="false">Viewpoints <span id="viewCount" class="count"></span></button>
-      <button role="tab" data-mode="compare" aria-selected="false" title="Check the clashes against a newer file: is each one resolved?">Compare</button>
       <button role="tab" data-mode="review" aria-selected="false" title="Comment on the model: section cuts, markups and comments, exported for Navisworks">Review <span id="reviewCount" class="count"></span></button>
     </nav>
+    <div id="afterSlot" class="after-slot" hidden>
+      <button id="btnAfterAdd" class="btn" title="Open the NWD with the newer models. Each clash of the report is then checked again against it (resolved or still clashing?), and every 3D view can show it: side by side in Clashes and Viewpoints, one or the other in Review. You can also drop the file here.">＋ Newer model…</button>
+      <div class="after-file" id="afterFile" hidden>
+        <span class="slot-tag">After</span>
+        <div class="slot-file"><b id="afterName"></b><small id="afterNote"></small></div>
+        <div class="cmp-progress" id="cmpProgress" hidden><div class="progress"><div id="cmpBar"></div></div></div>
+        <button class="btn small-btn" id="btnAfterChange" title="Open another file with the newer models">Change…</button>
+        <button class="btn small-btn" id="btnAfterClose" title="Close the newer models">✕</button>
+      </div>
+    </div>
     <div class="spacer"></div>
     <div class="menu" id="exportMenu">
       <button id="btnExport" class="btn" disabled aria-haspopup="true" aria-expanded="false">Export ▾</button>
@@ -74,22 +83,6 @@
     </section>
 
     <section id="workspace" class="workspace" hidden>
-      <div class="compare-bar" id="compareBar" hidden>
-        <div class="slot before" title="The file with the clash report">
-          <span class="slot-tag">Before</span>
-          <div class="slot-file"><b id="cmpBeforeName"></b><small>Clash report</small></div>
-          <button class="btn small-btn" id="btnCmpBefore" title="Open another file with the clash report">Change…</button>
-        </div>
-        <span class="slot-arrow" aria-hidden="true">→</span>
-        <div class="slot after" id="cmpAfterSlot" title="The file with the newer models: drop an NWD here">
-          <span class="slot-tag">After</span>
-          <div class="slot-file"><b id="cmpAfterName">No newer file yet</b><small id="cmpAfterNote">The NWD with the newer models</small></div>
-          <button class="btn small-btn primary" id="btnCmpAfter">Choose newer NWD…</button>
-          <button class="btn small-btn" id="btnCmpClose" hidden title="Close the newer file">Close</button>
-        </div>
-        <div class="cmp-progress" id="cmpProgress" hidden><div class="progress"><div id="cmpBar"></div></div><span id="cmpStage" class="muted small"></span></div>
-        <div class="cmp-counts" id="cmpCounts" role="group" aria-label="Show the clashes that are now"></div>
-      </div>
       <aside class="tests-pane">
         <div class="pane-head">
           <h2>Clash tests</h2>
@@ -107,6 +100,7 @@
           </div>
           <div class="filters">
             <div id="statusChips" class="chips" role="group" aria-label="Show statuses"></div>
+            <div id="cmpCounts" class="chips now-chips" role="group" aria-label="Show the clashes that are now, in the newer models" hidden></div>
             <div class="filter-row">
               <select id="fAssigned" class="filter" aria-label="Assigned to"></select>
               <select id="fFile" class="filter" aria-label="Model file"></select>
@@ -167,18 +161,15 @@
           <div class="viewer-status" id="afterStatus"></div>
           <div class="viewer-msg" id="afterMsg" hidden></div>
           <div class="viewer-busy" id="afterBusy" hidden><div class="spinner"></div></div>
-          <div class="after-empty" id="afterEmpty">
-            <div>
-              <b>Newer models</b>
-              <p class="muted small">Choose the NWD with the newer models, or drop it here. Each clash of the report is then looked for in it, and shown here next to the clash report.</p>
-              <button class="btn primary" id="btnCmpAfter2">Choose newer NWD…</button>
-            </div>
-          </div>
         </div>
           <div class="viewer-tools">
             <div class="seg" role="group" aria-label="View">
               <button class="tool" id="btnClashView" aria-pressed="true" title="The two items and what is around them, close up (C)">Clash view</button>
               <button class="tool" id="btnSavedView" aria-pressed="false" title="The clash's Navisworks viewpoint, with the whole model in its own colours (V)">Navisworks view</button>
+            </div>
+            <div class="seg cmp-seg" role="group" aria-label="Models shown" hidden>
+              <button class="tool" data-cmp="before" aria-pressed="true" title="Only the clash report's model (T switches)">Before</button>
+              <button class="tool" data-cmp="both" aria-pressed="false" title="The clash report's model and the newer model side by side, moving together (T switches)">Before &amp; after</button>
             </div>
             <button class="tool" id="btnFit" title="Zoom to the two items (F)">Fit items</button>
             <label class="tool select" id="aroundTool" title="How much of the model around the clash to show">
@@ -243,10 +234,16 @@
         <div id="viewsEmpty" class="no-results" hidden>This file has no saved viewpoints.</div>
       </aside>
       <section class="view-pane">
+        <div class="viewers view-viewers" id="viewViewers">
         <div class="viewer" id="viewViewer">
           <canvas id="viewCanvas"></canvas>
           <svg id="markupLayer" class="markup-layer" aria-hidden="true"></svg>
+          <div class="viewer-caption" id="viewBeforeCaption" hidden><b>Before</b> · <span id="viewBeforeName"></span></div>
           <div class="viewer-tools">
+            <div class="seg cmp-seg" role="group" aria-label="Models shown" hidden>
+              <button class="tool" data-cmp="before" aria-pressed="true" title="Only this file's model (T switches)">Before</button>
+              <button class="tool" data-cmp="both" aria-pressed="false" title="This file's model and the newer model side by side, from the same viewpoint, moving together (T switches)">Before &amp; after</button>
+            </div>
             <button class="tool attention-able" id="btnViewSaved" title="Back to the saved viewpoint, with its markups (V)">Saved view</button>
             <label class="tool check" title="Show the markups drawn on this viewpoint (M)"><input type="checkbox" id="showMarkups" checked> Markups</label>
             <label class="tool check" title="See through the model"><input type="checkbox" id="viewGhost"> See-through</label>
@@ -257,6 +254,15 @@
           </div>
           <div class="viewer-status" id="viewStatus"></div>
           <div class="viewer-busy" id="viewBusy" hidden><div class="spinner"></div></div>
+        </div>
+        <div class="viewer after" id="viewViewerAfter" hidden>
+          <canvas id="viewCanvasAfter"></canvas>
+          <svg id="markupLayerAfter" class="markup-layer" aria-hidden="true"></svg>
+          <div class="viewer-caption"><b>After</b> · <span id="viewAfterName">newer models</span></div>
+          <div class="viewer-status" id="viewAfterStatus"></div>
+          <div class="viewer-msg" id="viewAfterMsg" hidden></div>
+          <div class="viewer-busy" id="viewAfterBusy" hidden><div class="spinner"></div></div>
+        </div>
         </div>
       </section>
       <aside class="view-info" id="viewInfo"><p class="muted pad">Choose a viewpoint.</p></aside>
@@ -318,6 +324,11 @@
           <div class="rv-colors" id="rvColors" role="group" aria-label="Markup colour"></div>
           <label class="tool select" title="Line width">Width <select id="rvThick"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option></select></label>
           <button class="tool" id="rvUndo" title="Undo the last step: a markup drawn or rubbed out, or a move of the view (Ctrl+Z; Ctrl+Y goes forward again)">↶ Undo</button>
+          <div class="seg rv-model" role="group" aria-label="Model shown" id="rvModelSeg" hidden>
+            <span class="bar-label">Model</span>
+            <button class="tool" data-model="before" aria-pressed="true" title="This file's model (T switches; the view and section stay)">Before</button>
+            <button class="tool" data-model="after" aria-pressed="false" title="The newer model, from the same view, with the same section (T switches)">After</button>
+          </div>
           <div class="spacer"></div>
           <button class="tool" id="rvHome" title="See the whole model (H)">Whole model</button>
           <button class="tool attention-able" id="rvBack" title="Back to the selected viewpoint, with its markups (V)">Saved view</button>
@@ -332,6 +343,7 @@
           <canvas id="rvCanvas"></canvas>
           <svg id="rvMarkup" class="markup-layer" aria-hidden="true"></svg>
           <svg id="rvDraft" class="markup-layer" aria-hidden="true"></svg>
+          <div class="model-badge" id="rvModelBadge" hidden></div>
           <div class="rv-hint" id="rvHint" hidden></div>
           <div class="sec-panel box-panel" id="rvSecPanel" hidden>
             <div class="bp-head"><b id="rvSecTitle">Section planes</b>
@@ -386,7 +398,7 @@
   </main>
 
   <dialog id="helpDialog" class="help">
-    <h2>Eagles Clash Viewer</h2>
+    <h2>NavisEagles</h2>
     <p>Reads the Clash Detective results and saved viewpoints in a Navisworks NWD file, without Navisworks.</p>
     <h3>Moving around the 3D view</h3>
     <ul>
@@ -412,12 +424,13 @@
       <li>Copy an Element ID, then in Revit use <i>Manage › Select by ID</i> to find the element</li>
       <li><i>Export</i> saves the clashes shown in the list, in the same order, unless you untick the option.</li>
     </ul>
-    <h3>Compare: are the clashes resolved in the newer models?</h3>
+    <h3>Newer models: are the clashes resolved?</h3>
     <ul>
-      <li>Open the NWD with the clash report, click <b>Compare</b>, then choose the NWD with the newer models (or drop it on the <i>After</i> view). It can be made by someone else, in other units or with the models in another order: each clash item is found again by its model file and Revit Element ID.</li>
-      <li>Each clash gets a <b>Now</b> status: <i>Resolved</i> (the items no longer touch), <i>Still clashing</i>, <i>Under tolerance</i> (they still meet, by less than the test's tolerance), <i>Deleted</i> (an item is no longer in its model) or <i>Not checked</i>. Click the counts in the bar to filter by them, or group the list by <i>Now</i>.</li>
-      <li>The clash report (<i>Before</i>) and the newer models (<i>After</i>) are shown side by side and move together. Clash view, Navisworks view, see-through, red / green, the section box and showing several clashes together work on both.</li>
-      <li>This is a geometry check made by this program, not a Navisworks test run: look at the clashes it marks before closing them.</li>
+      <li>Open the NWD with the clash report, then click <b>＋ Newer model…</b> at the top (or drop the newer NWD on it) and choose an NWD with the newer models. It can be made by someone else, in other units or with the models in another order: each clash item is found again by its model file and Revit Element ID.</li>
+      <li>Once it is added, each clash gets a <b>Now</b> status: <i>Resolved</i> (the items no longer touch), <i>Still clashing</i>, <i>Under tolerance</i> (they still meet, by less than the test's tolerance), <i>Deleted</i> (an item is no longer in its model) or <i>Not checked</i>. Click the counts above the list to filter by them, or group the list by <i>Now</i>.</li>
+      <li><b>Clashes</b> and <b>Viewpoints</b>: <i>Before &amp; after</i> shows the clash report's model (<i>Before</i>) and the newer models (<i>After</i>) side by side, moving together; <i>Before</i> shows the clash report's alone. <b>T</b> switches.</li>
+      <li><b>Review</b> shows one model at a time: <i>Model › Before / After</i> (or <b>T</b>) switches between them from the same view, with the same section, markups and hidden objects.</li>
+      <li><b>✕</b> next to the newer file's name closes it. This is a geometry check made by this program, not a Navisworks test run: look at the clashes it marks before closing them.</li>
     </ul>
     <h3>Viewpoints</h3>
     <ul>
@@ -452,7 +465,7 @@
   </dialog>
 
   <dialog id="updateDialog" class="help update-dialog">
-    <h2>Update Eagles Clash Viewer</h2>
+    <h2>Update NavisEagles</h2>
     <div id="updateBody"></div>
     <div class="dlg-foot"><button class="btn" id="updateClose">Close</button></div>
   </dialog>

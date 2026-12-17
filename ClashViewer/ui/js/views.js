@@ -1,6 +1,7 @@
-// The Viewpoints screen: Navisworks saved viewpoints with their section cuts, markups and comments.
+// The Viewpoints screen: Navisworks saved viewpoints with their section cuts, markups and comments, and the
+// newer models (once added at the top) from the same viewpoint, side by side.
 import * as api from './api.js';
-import { Viewer3D } from './viewer3d.js';
+import { Viewer3D, linkViews, sameOrigin } from './viewer3d.js';
 import { ViewLoader, showSceneStatus } from './loader.js';
 import { drawMarkups } from './markup.js';
 
@@ -16,8 +17,10 @@ function date(d) {
 }
 
 export class ViewsScreen {
-  constructor({ toast }) {
+  constructor({ toast, compare }) {
     this.toast = toast;
+    this.compare = compare;   // the newer models: whether to show them, and their state and name
+    this.visible = false;
     this.tree = [];
     this.order = [];          // viewpoint ids in the order shown
     this.collapsed = new Set();
@@ -41,7 +44,10 @@ export class ViewsScreen {
     };
     $('btnViewSaved').onclick = () => this.backToSaved();
     $('showMarkups').onchange = () => this.drawOverlay();
-    $('viewGhost').onchange = (e) => this.viewer?.setOptions({ ghost: e.target.checked });
+    $('viewGhost').onchange = (e) => {
+      this.viewer?.setOptions({ ghost: e.target.checked });
+      this.afterViewer?.setOptions({ ghost: e.target.checked });
+    };
   }
 
   /** Called when a file has been opened. */
@@ -59,7 +65,11 @@ export class ViewsScreen {
     this.loader?.stop();
     this.viewer?.clear();
     this.viewer?.render();
+    this.afterLoader?.stop();
+    this.afterViewer?.clear();
+    this.afterViewer?.render();
     $('markupLayer').replaceChildren();
+    $('markupLayerAfter').replaceChildren();
   }
 
   /** Called when the Viewpoints screen is shown. */
@@ -74,14 +84,17 @@ export class ViewsScreen {
       };
       this.loader.onBusy = (b) => { $('viewBusy').hidden = !b; };
       this.loader.onError = (e) => this.toast(e.message, 5000);
-      this.viewer.on('moved', () => { if (!this.moved) { this.moved = true; this.drawOverlay(); } });
+      this.viewer.on('moved', () => this.noteMoved());
       this.viewer.on('resize', () => {
         // keep the whole saved frame on screen while the camera has not been moved
         if (this.current && !this.moved) this.applySaved();
         this.drawOverlay();
       });
     }
+    this.visible = true;
+    this.layoutAfter();
     this.viewer.resize();
+    this.afterViewer?.resize();
     if (!this.loaded) {
       this.loaded = true;
       const data = await api.getJson('/api/views');
@@ -102,6 +115,10 @@ export class ViewsScreen {
       const r = this.pendingRestore;
       this.pendingRestore = null;
       if (this.order.includes(r.id)) await this.restoreNow(r);
+    } else if (this.current) {
+      // back on this screen: carry on loading (a view showing all objects let them go while away)
+      if (!this.loader.active) this.loader.start();
+      this.syncAfter();
     }
   }
 
@@ -121,10 +138,107 @@ export class ViewsScreen {
       this.moved = true;
       this.drawOverlay();
       this.loader.load({ quick: false });
+      this.syncAfter();
     }
   }
 
-  hide() { this.loader?.stop(); }
+  hide() {
+    this.visible = false;
+    this.loader?.stop();
+    this.afterLoader?.stop();
+  }
+
+  // ---------- the newer models, side by side ----------
+
+  /** Whether the newer models show next to this file's (Before & after, once they are added). */
+  sideBySide() { return !!this.compare?.shown(); }
+
+  /** Show or hide the After view as the newer models are added, closed or switched off (T). */
+  afterChanged() {
+    this.layoutAfter();
+    // (the check of the clashes finishing changes nothing here: the view is not loaded again)
+    const key = [this.sideBySide(), this.compare.ready(), this.compare.afterFile()].join('|');
+    // (the same, but nothing drawn: a view refused while the newer models were opened again is asked for again)
+    const empty = this.afterViewer && this.visible && this.compare.state() === 'ready' && !this.afterViewer.model.children.length && $('viewAfterBusy').hidden;
+    if (key === this.afterKey && !empty) return;
+    this.afterKey = key;
+    if (!this.viewer || !this.visible) return;
+    this.viewer.resize();
+    this.afterViewer?.resize();
+    if (this.current && !this.moved) this.applySaved();
+    this.syncAfter();
+  }
+
+  layoutAfter() {
+    const on = this.sideBySide();
+    $('viewViewerAfter').hidden = !on;
+    $('viewBeforeCaption').hidden = !on;
+    $('viewViewers').classList.toggle('compare', on);
+    $('viewBeforeName').textContent = this.compare?.beforeName() || '';
+    $('viewAfterName').textContent = this.compare?.afterName() || 'newer models';
+    if (on && this.viewer) this.ensureAfter();
+  }
+
+  ensureAfter() {
+    if (this.afterViewer) return;
+    const v = new Viewer3D($('viewCanvasAfter'));
+    v.noFly = true;                 // flying moves this file's view, and the newer models' follows
+    v.historyBar.hidden = true;     // so does going back to an earlier view
+    v.setOptions({ colours: true, highlight: false, ghost: $('viewGhost').checked });
+    this.afterViewer = v;
+    // the same section planes as the viewpoint (the newer models are lined up with this file's)
+    this.afterLoader = new ViewLoader(v, 'views-after',
+      () => (this.sideBySide() && this.compare.ready() && this.current ? { planes: this.current.planes || [] } : null),
+      '/api/compare/scene');
+    this.afterLoader.onScene = (scene) => {
+      showSceneStatus($('viewAfterStatus'), scene.info);
+      $('viewAfterMsg').hidden = true;
+    };
+    this.afterLoader.onBusy = (b) => { $('viewAfterBusy').hidden = !b; };
+    this.afterLoader.onError = (e) => {
+      // the newer file was changed or closed a moment ago: catch up, and it shows again once ready
+      if (e.status === 409 && !/geometry|3D/.test(e.message)) { this.compare.conflict(); return; }
+      $('viewAfterMsg').textContent = e.message;
+      $('viewAfterMsg').hidden = false;
+    };
+    v.on('moved', () => this.noteMoved());
+    v.on('resize', () => this.drawOverlay());
+    linkViews(this.viewer, v, () => this.sideBySide());
+    window.__viewsAfterViewer = v;   // for browser checks
+  }
+
+  /** Show in the newer models' view what this file's shows: the viewpoint's camera and section planes. */
+  syncAfter() {
+    const v = this.afterViewer;
+    if (!v) return;
+    this.afterLoader.stop();
+    v.clear();
+    $('viewAfterStatus').textContent = '';
+    $('markupLayerAfter').replaceChildren();
+    const msg = $('viewAfterMsg');
+    msg.hidden = true;
+    if (!this.sideBySide() || !this.visible) { v.render(); return; }
+    if (!this.compare.ready()) {
+      const st = this.compare.state();
+      msg.textContent = st === 'loading' ? 'Opening the newer models…' : 'The newer models are not ready yet.';
+      msg.hidden = false;
+      v.render();
+      return;
+    }
+    if (!this.current || !this.viewer.hasOrigin) { v.render(); return; }
+    v.shareOrigin(this.viewer);
+    v.copyView(this.viewer);
+    v.setSections(this.current.planes, null);
+    this.drawOverlay();
+    this.afterLoader.start();
+  }
+
+  /** The camera was moved (in either view): the markups no longer fit and are put away. */
+  noteMoved() {
+    if (this.moved) return;
+    this.moved = true;
+    this.drawOverlay();
+  }
 
   renderTree() {
     const q = $('viewSearch').value.trim().toLowerCase();
@@ -180,11 +294,14 @@ export class ViewsScreen {
     this.viewer.setSections(v.planes, null);
     this.pivotSet = false;
     $('viewStatus').textContent = '';
+    this.syncAfter();
     await this.loader.start();
   }
 
   applySaved() {
     this.viewer.setCamera({ ...this.current.camera, fit: true });
+    const after = this.afterViewer;
+    if (after && this.sideBySide() && sameOrigin(this.viewer, after)) after.copyView(this.viewer);
     this.moved = false;
     this.drawOverlay();
   }
@@ -194,14 +311,18 @@ export class ViewsScreen {
     this.applySaved();
     this.pivotSet = false;
     this.loader.load({ quick: false });
+    if (this.afterLoader?.active) this.afterLoader.load({ quick: false });
   }
 
   drawOverlay() {
-    const svg = $('markupLayer');
     const on = $('showMarkups').checked && this.current && !this.moved;
     $('btnViewSaved').classList.toggle('attention', !!(this.current && this.moved && this.current.redlines.length));
-    if (!on) { svg.replaceChildren(); return; }
-    drawMarkups(svg, this.current.redlines, this.viewer.frame(), this.viewer.width, this.viewer.height);
+    const layers = [[$('markupLayer'), this.viewer]];
+    if (this.afterViewer) layers.push([$('markupLayerAfter'), this.sideBySide() && this.afterViewer.hasOrigin ? this.afterViewer : null]);
+    for (const [svg, v] of layers) {
+      if (!on || !v) { svg.replaceChildren(); continue; }
+      drawMarkups(svg, this.current.redlines, v.frame(), v.width, v.height);
+    }
   }
 
   renderInfo() {

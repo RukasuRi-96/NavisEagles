@@ -1,6 +1,6 @@
 # NWD format notes
 
-Autodesk does not publish the NWD format. These notes record what Eagles Clash Viewer relies on.
+Autodesk does not publish the NWD format. These notes record what NavisEagles relies on.
 They were worked out by studying NWD files only, not Navisworks itself.
 The code in `ClashViewer/src/NavisEagles.Nwd` is the reference; the notes say where to look.
 
@@ -10,7 +10,7 @@ Inside a section, `f64` and `u64` values are aligned to 8 bytes from the start o
 **Files seen so far:** three NWDs saved in Navisworks 2026 by one consultant, and one NWD that holds
 another NWD with 76 NWC files and 35 more NWC files appended to it, whose clash tests use the older layout below.
 Each new kind of file has needed some of the additions marked *(older or appended files)* below.
-Eagles Clash Viewer reads each part of a file separately, so a part it can't read is reported and the rest still opens.
+NavisEagles reads each part of a file separately, so a part it can't read is reported and the rest still opens.
 
 ## Container (`Container/NwdContainer.cs`)
 
@@ -96,7 +96,7 @@ Records are serialised objects. A pointer is `0` (null), `1` then an id (a refer
 Nodes are models (`0x20`), groups (`0x35`) and geometry (`0x16`), each with a class name, flags and a list of attributes.
 
 **Model files** (partitions) can hold model files *(appended files)*: an NWD appended to another keeps its own NWC files
-as partitions inside its partition. Eagles Clash Viewer lists only the innermost ones as model files.
+as partitions inside its partition. NavisEagles lists only the innermost ones as model files.
 After a partition's children comes a trailer that is not part of the tree: where the model came from (a file path, or
 "lcodpldsvf0" and a link to a model on Autodesk Docs), and sometimes new objects of its own (lights, class `0x1b`).
 The reader skips it by looking for the next new object of a node class whose id is at most 256 past the highest id so
@@ -115,13 +115,13 @@ An attribute is one of:
   These are the object's own properties and do not take a slot of the property section.
   In the appended file, 31,424 objects keep their Revit properties (Element, Element ID, Level, Phase…) this way.
 
-Eagles Clash Viewer keeps the `0x27`, `0x28` and `0x29` values on their node (`Hierarchy.TransformsOf`) but doesn't apply them:
+NavisEagles keeps the `0x27`, `0x28` and `0x29` values on their node (`Hierarchy.TransformsOf`) but doesn't apply them:
 the geometry section's own fragment transforms already place the objects. One set of objects in an appended test file
 (louvres) is still drawn about 20 m from where its clash points say it is; these node transforms may be the reason.
 
 **Repeated objects** *(Revit NWC exports)*: a child can be `1` then the id of a node read before, an object used more
 than once (a family's geometry shared by its instances). Navisworks numbers the tree's objects as if each use were a
-whole copy of that node's subtree, and clash items and geometry refer to those numbers, so Eagles Clash Viewer copies the
+whole copy of that node's subtree, and clash items and geometry refer to those numbers, so NavisEagles copies the
 subtree there. A copy shares the property slots and inline properties of the first occurrence and takes no slots of its
 own. Before this was read, every object after the first repeat pointed at the wrong item.
 
@@ -146,7 +146,7 @@ Check used: every Revit object's last category is `Properties` (Object ID, Exter
 Models published from Autodesk Docs (names ending in "- PUBLISH" or "{3D}", class names `LcSvf…`) group properties as Revit does: Identity Data, Constraints (Level), Dimensions, IFC Parameters (IfcGUID, Type IfcGUID), Phasing, Properties (External ID = the Revit UniqueId).
 Their tree is file › category › family › type › element `Name [Element ID]`.
 
-Revit values are stored in feet, square feet and cubic feet; Eagles Clash Viewer shows millimetres, m² and m³.
+Revit values are stored in feet, square feet and cubic feet; NavisEagles shows millimetres, m² and m³.
 The Revit IFC GUID is computed from the element's UniqueId: the last 32 bits of the episode GUID are XORed with the element id, then the GUID is written in IFC base-64 (`Model/IfcGuid.cs`).
 The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to the element.
 
@@ -161,14 +161,14 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   (NWC models exported in 2026): a source name ("navis"), the file type ("png"), the size as an 8-byte-aligned `u64`,
   the bytes, then padding to 4 bytes (`Reader.SkipMaterialImage`). The selection tree's materials (`0xc8`) use the same layout.
   Materials `0x36`: 13 `f32` (ambient, diffuse, specular and emissive colours as RGB from 0 to 1, then the shininess),
-  then an `f32` transparency (0 for most objects, 0.9 for clear glass). Eagles Clash Viewer draws the diffuse colour.
+  then an `f32` transparency (0 for most objects, 0.9 for clear glass). NavisEagles draws the diffuse colour.
   Before 0.8.1 the shininess (often 0.244, 0.5 or 0.6) was read as the transparency, which made about a third of
   the objects see-through and their colours pale. Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, the normals, then a
   face header `(0, n, b, n)` for n faces of b bits each and the face data (`(n × b + 31) / 32` words):
   - b = 3: the faces are triangles (models published from Autodesk Docs; the leading 0 may be missing).
   - otherwise each face's b bits are its number of corners, packed from the high bit of each word: polygons, in models
-    exported from Revit as NWC. Eagles Clash Viewer splits them into triangles (a fan for 3 or 4 corners, else ear clipping).
+    exported from Revit as NWC. NavisEagles splits them into triangles (a fan for 3 or 4 corners, else ear clipping).
   - Then a corner count and the corner stream, with the same back-reference code. A count of 0 means the faces use the
     wedges in order.
   - A few NWC meshes have wedges naming a position past the stored ones; those faces are left out.
@@ -181,7 +181,7 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   A folder then has a `u32` child count and its children, in the same layout.
 - A viewpoint's camera: a `u32` object id, a `u32` class (0 or 1), then `f64`: position (3), rotation quaternion (4), aspect ratio, a height or field of view, near, far, and 6 values not used.
   - The height or field of view is the vertical field of view in radians for a perspective camera, and the view height in metres for an orthographic one.
-    Eagles Clash Viewer takes a camera as perspective when that value is between 0 and 3, near is above 0 and far is more than 50 × near.
+    NavisEagles takes a camera as perspective when that value is between 0 and 3, near is above 0 and far is more than 50 × near.
   - Navisworks doesn't clip an orthographic view at the camera position, so plan views often have the camera below the ground.
 - A variable-length block follows. The section planes are found by looking for a `u32` 6 (the plane count) followed by an enabled flag (0 or 1), an alignment (0 to 12) and a unit normal.
   Each of the 6 planes is: `u32` enabled, `u32` alignment, then `f64` point (3), normal (3) and an in-plane axis (3).
@@ -201,7 +201,7 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   the plain colour; the graduated top and bottom; the horizon's sky, sky at the horizon, ground at the horizon and
   ground; then one more `f64` (`Views/Background.cs`). The files seen so far use a blue graduated background.
 - `LcOpHeadlightElement` (16 bytes) holds the headlight's ambient (0.3) and intensity (1.0) as `f64`; `LcOpLightsElement`
-  holds the scene lights. Eagles Clash Viewer doesn't read them: its own lighting is tuned to look like Navisworks' *Shaded*
+  holds the scene lights. NavisEagles doesn't read them: its own lighting is tuned to look like Navisworks' *Shaded*
   mode with *Full Lights*, with the colours kept in display (sRGB) space as Navisworks does.
 - `LcOpShadOverridesElement`: a `u32` count, then per entry a `u32` object id and a `u32` (0x101 seen), then a `u32`.
   In the one file with entries, the objects had the same colour as their neighbours, so these are not colour
@@ -215,7 +215,7 @@ viewpoints and saved viewpoints) carries the walk-through **avatar**: radius, he
 just after the camera. Navisworks' default avatar is 1.8 m tall, so the median height ÷ 1.8 gives the units per metre,
 snapped to metres, feet, inches, centimetres or millimetres when within × 1.25 (`NwdDocument.DetectUnits`).
 A file with no cameras is taken to be in metres.
-In a file in feet, clash distances, test tolerances, clash points and coordinates are all in feet; Eagles Clash Viewer shows
+In a file in feet, clash distances, test tolerances, clash points and coordinates are all in feet; NavisEagles shows
 them in metres. Revit property values are always in feet (see Properties).
 
 ## Review export: Navisworks viewpoints XML (`Review/NavisXml.cs`)
@@ -239,7 +239,7 @@ and *Import Viewpoints* use, whose schema Autodesk ships with Navisworks (`nw-ex
   written as lines.
 - A cloud's points are not its outline: Navisworks draws one arc between each pair of points, so corner and bulge
   points take turns (`Clouds` in `Review/Review.cs`). A file from 0.8.1 that wrote the four corners of a box imported into
-  Navisworks Manage 2027 as a single arc. Eagles Clash Viewer now writes about 16 arcs round the box, each
+  Navisworks Manage 2027 as a single arc. NavisEagles now writes about 16 arcs round the box, each
   bulging outwards. The points are assumed to be in the same camera-plane coordinates as the markups in the NWD
   (see Saved viewpoints); no example exported by Navisworks with markups has been checked yet.
 - The unit tests check the export's structure. During development it was also validated against the full schema,
