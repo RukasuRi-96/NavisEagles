@@ -4,6 +4,31 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.11.0
+
+### One section tool in every tab
+- **Clashes**, **Viewpoints** and **Review** now have the same *Section: Off / Planes / Box* buttons and the same panel. Up to six planes with their arrow and rings, or a box.
+- The panel always opens **small**, so it doesn't cover the view. ▢ shows all of it, – makes it small again, and × closes it. Section › Off takes the cut away. Clicking Planes or Box again shows or hides the panel.
+- **Box:** drag the arrows on the faces to move one face in or out. The Top / Bottom and per-face sliders are gone. *Box around* puts the box round:
+  - the clash, or the clashes shown together, with the space chosen (0.5 to 8 m);
+  - *Item 1* or *Item 2* of the clash;
+  - the objects selected in Review (*Selection*);
+  - what the view looks at, or the whole model.
+- **Clashes:** the box follows each clash you open. With a box on, the close-up shows everything inside the box (the *Around* setting is greyed out). With newer models side by side, the box cuts both views, and dragging an arrow in either view moves it in both.
+- **Viewpoints:** a viewpoint's own section planes show as *Section › Planes*, so you can move them, add more or use a box instead. *Saved view* puts the viewpoint's planes back.
+- **Review** (from Clashes or Viewpoints) takes the cut as it is shown, planes or box.
+- **P** and **B** turn the planes or the box on and off in every tab.
+
+### Detail › All objects while the box grows
+- Making the section box bigger no longer starts loading from scratch. What is already drawn stays, and what the box uncovers starts loading while you are still dragging.
+
+### Flying
+- Once you fly (W, A, S, D, Q, E), dragging turns the view from where you stand, as in a game, instead of round the last point clicked. Clicking a point on the model turns round it again.
+- **Space** goes up and **Ctrl** goes down, only while flying. Shortcuts such as Ctrl+S, Ctrl+A and Ctrl+Z still work.
+
+### Renamed
+- The **💬 Comment** buttons in Clashes and Viewpoints are now called **Review**.
+
 ## 0.10.0
 
 ### Now called NavisEagles

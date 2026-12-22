@@ -4,6 +4,7 @@ import * as api from './api.js';
 import { Viewer3D, linkViews, sameOrigin } from './viewer3d.js';
 import { ViewLoader, showSceneStatus } from './loader.js';
 import { drawMarkups } from './markup.js';
+import { SectionTool, planesSection } from './section.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,9 +18,11 @@ function date(d) {
 }
 
 export class ViewsScreen {
-  constructor({ toast, compare }) {
+  /** toast(text, ms); compare: the newer models (whether to show them, their state and name); doc(): the file open. */
+  constructor({ toast, compare, doc }) {
     this.toast = toast;
     this.compare = compare;   // the newer models: whether to show them, and their state and name
+    this.doc = doc;
     this.visible = false;
     this.tree = [];
     this.order = [];          // viewpoint ids in the order shown
@@ -42,6 +45,18 @@ export class ViewsScreen {
       const v = e.target.closest('[data-view]');
       if (v) this.open(Number(v.dataset.view), false);
     };
+    // the viewpoint's section planes to start with; they can be moved, or a box used instead
+    this.section = new SectionTool({
+      host: $('viewViewer'), seg: $('viewSecSeg'), below: () => $('viewViewer').querySelector('.viewer-tools'),
+      viewer: () => this.viewer, others: () => (this.afterViewer && this.sideBySide() && this.compare.ready() ? [this.afterViewer] : []),
+      unit: () => this.doc()?.unitsPerMetre || 1, bounds: () => this.doc()?.bounds, toast,
+      onChange: ({ reload, live }) => {
+        if (live) { this.loader?.sectionMoved(); this.afterLoader?.sectionMoved(); return; }
+        if (!reload) return;
+        if (this.loader?.active) this.loader.load({ quick: false });
+        if (this.afterLoader?.active) this.afterLoader.load({ quick: false });
+      },
+    });
     $('btnViewSaved').onclick = () => this.backToSaved();
     $('showMarkups').onchange = () => this.drawOverlay();
     $('viewGhost').onchange = (e) => {
@@ -63,6 +78,7 @@ export class ViewsScreen {
     $('viewInfo').innerHTML = '<p class="muted pad">Choose a viewpoint.</p>';
     $('viewsEmpty').hidden = count > 0;
     this.loader?.stop();
+    this.section.reset();
     this.viewer?.clear();
     this.viewer?.render();
     this.afterLoader?.stop();
@@ -77,7 +93,8 @@ export class ViewsScreen {
     if (!this.viewer) {
       this.viewer = new Viewer3D($('viewCanvas'));
       this.viewer.setOptions({ colours: true, highlight: false });
-      this.loader = new ViewLoader(this.viewer, 'views', () => ({ planes: this.current?.planes || [] }));
+      this.loader = new ViewLoader(this.viewer, 'views', () => this.section.sceneExtra());
+      this.section.attach(this.viewer);
       this.loader.onScene = (scene, full) => {
         showSceneStatus($('viewStatus'), scene.info);
         if (full && !this.pivotSet && scene.info.focus > 0) { this.viewer.setPivotDistance(scene.info.focus); this.pivotSet = true; }
@@ -125,7 +142,7 @@ export class ViewsScreen {
   /** The viewpoint shown, and the camera when it was moved (for a progress file). */
   state() {
     if (!this.current) return null;
-    return { id: this.current.id, camera: this.moved && this.viewer ? this.viewer.cameraState() : null };
+    return { id: this.current.id, camera: this.moved && this.viewer ? this.viewer.cameraState() : null, section: this.section.capture() };
   }
 
   /** Show this viewpoint (and camera) from a progress file, now or when the screen is first shown. */
@@ -133,6 +150,7 @@ export class ViewsScreen {
 
   async restoreNow(r) {
     await this.open(r.id);
+    if (r.section !== undefined) this.section.set(r.section, { reload: !r.camera });
     if (r.camera) {
       this.viewer.restoreCamera(r.camera);
       this.moved = true;
@@ -144,6 +162,7 @@ export class ViewsScreen {
 
   hide() {
     this.visible = false;
+    this.section.stopPicking();
     this.loader?.stop();
     this.afterLoader?.stop();
   }
@@ -188,7 +207,7 @@ export class ViewsScreen {
     this.afterViewer = v;
     // the same section planes as the viewpoint (the newer models are lined up with this file's)
     this.afterLoader = new ViewLoader(v, 'views-after',
-      () => (this.sideBySide() && this.compare.ready() && this.current ? { planes: this.current.planes || [] } : null),
+      () => (this.sideBySide() && this.compare.ready() && this.current ? this.section.sceneExtra() : null),
       '/api/compare/scene');
     this.afterLoader.onScene = (scene) => {
       showSceneStatus($('viewAfterStatus'), scene.info);
@@ -204,6 +223,7 @@ export class ViewsScreen {
     v.on('moved', () => this.noteMoved());
     v.on('resize', () => this.drawOverlay());
     linkViews(this.viewer, v, () => this.sideBySide());
+    this.section.attach(v);
     window.__viewsAfterViewer = v;   // for browser checks
   }
 
@@ -228,7 +248,7 @@ export class ViewsScreen {
     if (!this.current || !this.viewer.hasOrigin) { v.render(); return; }
     v.shareOrigin(this.viewer);
     v.copyView(this.viewer);
-    v.setSections(this.current.planes, null);
+    this.section.applyTo(v);
     this.drawOverlay();
     this.afterLoader.start();
   }
@@ -291,7 +311,7 @@ export class ViewsScreen {
     this.renderInfo();
     this.viewer.clear();
     this.applySaved();
-    this.viewer.setSections(v.planes, null);
+    this.section.set(planesSection(v.planes));
     this.pivotSet = false;
     $('viewStatus').textContent = '';
     this.syncAfter();
@@ -309,6 +329,7 @@ export class ViewsScreen {
   backToSaved() {
     if (!this.current) return;
     this.applySaved();
+    this.section.set(planesSection(this.current.planes));
     this.pivotSet = false;
     this.loader.load({ quick: false });
     if (this.afterLoader?.active) this.afterLoader.load({ quick: false });
@@ -356,5 +377,6 @@ export class ViewsScreen {
     const k = e.key.toLowerCase();
     if (e.key === 'ArrowDown') { e.preventDefault(); this.move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); this.move(-1); } else if (k === 'v') this.backToSaved();
     else if (k === 'm') { $('showMarkups').checked = !$('showMarkups').checked; this.drawOverlay(); }
+    else if ((k === 'p' || k === 'b') && this.current) this.section.key(e);
   }
 }

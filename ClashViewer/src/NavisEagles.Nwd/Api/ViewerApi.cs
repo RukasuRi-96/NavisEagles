@@ -182,6 +182,8 @@ public sealed partial class ViewerApi : IDisposable
                     return one >= 0 && one < d.Tree.Count ? ApiResponse.Json(NodeDetail(d, one)) : ApiResponse.Error(404, "No such object.");
                 case "tree" when seg.Length == 2:
                     return ApiResponse.Json(TreeBranch(d, int.TryParse(query["parent"], out int par) ? par : -1, int.TryParse(query["offset"], out int off) ? off : 0));
+                case "bounds" when method == "POST":
+                    return Bounds(d, JsonSerializer.Deserialize<BoundsRequest>(body ?? [], JsonOptions)?.Nodes);
                 case "fragments" when seg.Length == 3 && int.TryParse(seg[2], out int frag):
                     if (d.Fragments is not { } frs || frag < 0 || frag >= frs.Count) return ApiResponse.Error(404, "No such object.");
                     return ApiResponse.Json(NodeDetail(d, ObjectOf(d, frs.Node[frag])));
@@ -197,6 +199,39 @@ public sealed partial class ViewerApi : IDisposable
     }
 
     public sealed record OpenRequest(string? Path);
+
+    public sealed record BoundsRequest(int[]? Nodes);
+
+    /// <summary>
+    /// What some selection tree nodes span, with everything under them: { found, min, max } in model coordinates
+    /// (a section box around the selection), or found: false when none of them has a shape.
+    /// </summary>
+    static ApiResponse Bounds(NwdDocument d, int[]? nodes)
+    {
+        if (d.Fragments is not { } fr) return ApiResponse.Json(new { found = false });
+        double[] min = [double.MaxValue, double.MaxValue, double.MaxValue], max = [double.MinValue, double.MinValue, double.MinValue];
+        int shapes = 0, covered = -1;
+        // in tree order, so that a node inside one already measured (a part and its whole) is not measured twice
+        foreach (var top in (nodes ?? []).Where(n => n >= 0 && n < d.Tree.Count).Distinct().Order().Take(100_000))
+        {
+            if (top < covered) continue;
+            int end = d.Tree.SubtreeEnd(top);
+            covered = end;
+            for (int n = top; n < end; n++)
+                foreach (var f in fr.OfNode(n))
+                {
+                    if (fr.Primitive[f] != 4) continue;   // lines are not drawn
+                    int b = 6 * f;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        min[k] = Math.Min(min[k], fr.Box[b + k]);
+                        max[k] = Math.Max(max[k], fr.Box[b + 3 + k]);
+                    }
+                    shapes++;
+                }
+        }
+        return shapes == 0 ? ApiResponse.Json(new { found = false }) : ApiResponse.Json(new { found = true, min, max, shapes });
+    }
 
     /// <summary>A camera view to draw (see <see cref="ViewRequest"/>), and the clash whose items to highlight.</summary>
     public sealed class SceneRequest

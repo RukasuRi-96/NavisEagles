@@ -148,6 +148,9 @@ function segmentDistance(x, y, p, q) {
   return Math.hypot(p.x + t * dx - x, p.y + t * dy - y);
 }
 const FLY_KEYS = { KeyW: 1, KeyS: 1, KeyA: 1, KeyD: 1, KeyQ: 1, KeyE: 1 };
+// up and down while flying (only then: Space and Ctrl mean other things the rest of the time)
+const UP_DOWN = { Space: 1, ControlLeft: -1, ControlRight: -1 };
+let flyingView = null;   // the view flying now (the keys and Ctrl belong to it)
 
 export class Viewer3D {
   constructor(canvas, { interactive = true } = {}) {
@@ -192,6 +195,7 @@ export class Viewer3D {
     this.boxEditing = false; // the section box shows a handle on each face, to drag
     this.markerList = [];
     this.pivot = null;       // the point the view turns around, set by clicking (view coordinates); null: the middle of the view
+    this.lookFromEye = false; // flying (from the first fly key until a click picks a point): the view turns where the camera is
     this.clashPoint = null;  // the clash point of the one clash shown (model coordinates)
     if (interactive) {
       this.controls = new OrbitControls(this.camera, canvas);
@@ -284,6 +288,7 @@ export class Viewer3D {
     this.markerDots = this.markerFocus = this.pivotMark = null;
     this.gizmoGroup = null;
     this.pivot = null;
+    this.lookFromEye = false;
     this.clashPoint = null;
     this.hasOrigin = false;
     this.info = null;
@@ -1268,6 +1273,7 @@ export class Viewer3D {
     let drag = null;
     canvas.addEventListener('pointerdown', (e) => {
       pointers.add(e.pointerId);
+      this.pointerDown = true;
       if (pointers.size > 1) { drag = null; return; }   // two fingers: the controls zoom and pan
       const turning = (e.button === 0 && !(e.shiftKey || e.ctrlKey || e.metaKey)) || (e.button === 1 && e.shiftKey);
       drag = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, turning, button: e.button };
@@ -1276,7 +1282,7 @@ export class Viewer3D {
       if (!drag || pointers.size !== 1) return;
       if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) {
         drag.moved = true;
-        if (drag.turning) { drag.x = drag.x0; drag.y = drag.y0; if (!this.flight) this.showPivot(); }
+        if (drag.turning) { drag.x = drag.x0; drag.y = drag.y0; if (!this.flight && !this.lookFromEye) this.showPivot(); }
       }
       if (drag.turning && drag.moved) {
         const h = this.height;
@@ -1286,6 +1292,7 @@ export class Viewer3D {
     });
     const end = (e) => {
       pointers.delete(e.pointerId);
+      this.pointerDown = pointers.size > 0;
       const d = drag;
       drag = null;
       if (!d) return;
@@ -1298,9 +1305,9 @@ export class Viewer3D {
   /** Turn the camera around the pivot: yaw about the vertical, pitch about the camera's own horizontal. */
   turn(yaw, pitch) {
     const cam = this.camera;
-    // flying: look around from where the camera is
+    // flying (until a click picks a point): look around from where the camera is, as in a game
     // a copy: the target itself turns around the pivot below, and is the pivot when no point was clicked
-    const pivot = (this.flight ? cam.position : this.pivot || this.controls.target).clone();
+    const pivot = (this.flight || this.lookFromEye ? cam.position : this.pivot || this.controls.target).clone();
     const dir = cam.getWorldDirection(new THREE.Vector3());
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
     // pitching about the camera's horizontal raises or lowers the view by the same angle: stop just short of
@@ -1420,24 +1427,53 @@ export class Viewer3D {
   }
 
   /**
-   * Fly with the keyboard (when not typing in a box): W / S forward and back, A / D sideways,
-   * Q / E down and up; Shift goes faster. The pace suits what is ahead. Dragging while flying looks around.
+   * Fly with the keyboard (when not typing in a box): W / S forward and back, A / D sideways, Q / E (or, once
+   * flying, Space / Ctrl) down and up; Shift goes faster. The pace suits what is ahead. Once flying, dragging
+   * looks around from where the camera is, until a click picks a point to turn around again.
    */
   bindFlying() {
     const keys = new Set();
     this.flyKeys = keys;
     const typing = (e) => e.target?.closest?.('input, select, textarea, [contenteditable]');
+    const dropCtrl = () => { keys.delete('ControlLeft'); keys.delete('ControlRight'); };
+    // heard first (capture), so that Ctrl held to go down does not make W, A, S, D… shortcuts such as Ctrl+S
     window.addEventListener('keydown', (e) => {
-      if (!FLY_KEYS[e.code] || this.noFly) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || typing(e) || document.querySelector('dialog[open]') || !this.shown()) return;
+      if (this.noFly || e.altKey || e.metaKey || typing(e) || document.querySelector('dialog[open]') || !this.shown()) return;
+      const flying = this.flight || this.lookFromEye;
+      if (UP_DOWN[e.code]) {
+        if (!flying || (flyingView && flyingView !== this)) return;
+        if (e.code === 'Space') e.preventDefault();   // not a click on the button that has the focus
+        this.fast = e.shiftKey;
+        if (keys.has(e.code)) return;
+        keys.add(e.code);
+        if (UP_DOWN[e.code] < 0) this.ctrlAt = performance.now();
+        if (!this.flight) this.startFlight();
+        return;
+      }
+      if (e.ctrlKey && !FLY_KEYS[e.code]) { dropCtrl(); return; }   // Ctrl+Z, Ctrl+O …: a shortcut, not going down
+      if (!FLY_KEYS[e.code]) return;
+      if (e.ctrlKey) {
+        // Ctrl as a shortcut (Ctrl+S, Ctrl+A …) unless it was already held to go down while flying
+        if (!(flying && this.ctrlDown())) { dropCtrl(); return; }
+        e.stopPropagation();
+      }
       e.preventDefault();
       this.fast = e.shiftKey;
       if (keys.has(e.code)) return;
       keys.add(e.code);
       if (!this.flight) this.startFlight();
-    });
+    }, { capture: true });
     window.addEventListener('keyup', (e) => { keys.delete(e.code); this.fast = e.shiftKey; });
     window.addEventListener('blur', () => keys.clear());
+  }
+
+  /**
+   * Ctrl is held to go down: for a moment first, so that Ctrl pressed for a shortcut (Ctrl+S, Ctrl+Z …) does
+   * not move the view.
+   */
+  ctrlDown() {
+    const k = this.flyKeys;
+    return !!k && (k.has('ControlLeft') || k.has('ControlRight')) && performance.now() - (this.ctrlAt || 0) > 180;
   }
 
   /** The canvas is on screen (the clash view and the Viewpoints view each have one). */
@@ -1454,6 +1490,8 @@ export class Viewer3D {
     const size = ortho ? this.halfHeight / cam.zoom : Math.max(0.5 * u, ahead);
     this.flight = { speed: Math.min(40 * u, Math.max(0.6 * u, size * 0.6)), last: performance.now(), start: performance.now() };
     this.pivot = null;
+    this.lookFromEye = true;
+    flyingView = this;
     this.hidePivot(0);
     const step = (t) => {
       const f = this.flight;
@@ -1461,6 +1499,7 @@ export class Viewer3D {
       const keys = this.flyKeys;
       if (!keys.size || !this.shown()) {
         this.flight = null;
+        if (flyingView === this) flyingView = null;
         keys.clear();
         this.idleSoon();
         return;
@@ -1475,9 +1514,11 @@ export class Viewer3D {
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion);
       // up and down: in a plan or elevation, up and down the screen
       const vertical = c === this.ortho ? new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion) : Z;
+      // Space up, Ctrl down (not while a mouse button is held: Ctrl then changes the drag, or a click selects)
+      const ctrl = !this.pointerDown && !this.selectMode && this.ctrlDown() ? 1 : 0;
       const move = new THREE.Vector3()
         .addScaledVector(right, k('KeyD') - k('KeyA'))
-        .addScaledVector(vertical, k('KeyE') - k('KeyQ'));
+        .addScaledVector(vertical, Math.max(-1, Math.min(1, k('KeyE') + k('Space') - k('KeyQ') - ctrl)));
       const ahead = k('KeyW') - k('KeyS');
       if (c === this.ortho) {
         // a plan or elevation has no depth: forward and back zoom in and out
@@ -1501,6 +1542,7 @@ export class Viewer3D {
   setPivot(point) {
     const p = this.local(point);
     this.pivot = p;
+    this.lookFromEye = false;   // a point clicked: turn around it again
     // the controls zoom towards, and pan with, a point straight ahead at the pivot's depth
     const dir = this.camera.getWorldDirection(new THREE.Vector3());
     const depth = p.clone().sub(this.camera.position).dot(dir);
@@ -1639,6 +1681,7 @@ export class Viewer3D {
   setCamera(cam) {
     if (!this.hasOrigin) { this.origin = cam.position.slice(); this.hasOrigin = true; }
     this.pivot = null;
+    this.lookFromEye = false;
     const pos = this.local(cam.position);
     const dir = v3(cam.direction).normalize();
     // The view orbits about the vertical. Looking straight down (plan views) the screen's "up" is
@@ -1765,6 +1808,7 @@ export class Viewer3D {
   fitBox(box) {
     if (!box || box.isEmpty()) return;
     this.pivot = null;
+    this.lookFromEye = false;
     const center = box.getCenter(new THREE.Vector3());
     const radius = Math.max(0.3 * this.unit, box.getSize(new THREE.Vector3()).length() / 2);
     const dir = new THREE.Vector3();

@@ -1,5 +1,6 @@
 import * as api from './api.js';
-import { Viewer3D, parseScene, clashCameras, setFileBackground, linkViews, sameOrigin } from './viewer3d.js';
+import { Viewer3D, parseScene, clashCameras, setFileBackground, linkViews, sameOrigin, boxExtent } from './viewer3d.js';
+import { SectionTool } from './section.js';
 import { ViewLoader, showSceneStatus, bindDetailSelect, detailLevel, DETAIL } from './loader.js';
 import { ViewsScreen } from './views.js';
 import { ReviewScreen } from './review.js';
@@ -86,11 +87,6 @@ const state = {
     details: new Map(),     // clash id → the items found in the newer file
     nowOn: new Set(NOW),    // the outcomes the list shows
   },
-  // the section box (model coordinates) or null; boxBase: the box chosen in Section box, for Reset
-  box: null,
-  boxBase: null,
-  boxEdit: false,
-  boxRange: null,           // the range of the Top and Bottom sliders
   markerRadius: 0.05,       // the size of the clash point's dot
 };
 
@@ -116,6 +112,7 @@ let views = null;
 let review = null;   // the Review screen: comments, section cuts and markups
 let afterViewer = null;   // the newer models, next to the clash report
 let afterLoader = null;
+let clashSection = null;   // the section planes or box of the clash view (and of the newer models next to it)
 
 // ---------- helpers ----------
 
@@ -224,7 +221,7 @@ function setCompareLayout(on) {
     afterViewer?.clear();
     afterViewer?.render();
   }
-  placeBoxPanel();
+  clashSection?.render();
   return was !== on;
 }
 
@@ -299,7 +296,8 @@ async function loadDoc() {
   // a newer file stays open: its clashes are checked again against this report
   state.compare.results.clear();
   state.compare.details.clear();
-  setBox(null);
+  clashSection?.reset();
+  restoreClashSectionMode();
   state.details.clear();
   resetPick();
   state.selectedId = null;
@@ -844,7 +842,6 @@ function clearSelection() {
   navLoader?.stop();
   viewer?.clear();
   viewer?.render();
-  setBox(null);
   syncAfter();
 }
 
@@ -854,12 +851,13 @@ function initViewer() {
   // one Detail setting for every 3D view
   for (const s of document.querySelectorAll('select.detail-level')) bindDetailSelect(s);
   viewer = new Viewer3D($('canvas3d'));
+  makeClashSection();
   navLoader = new ViewLoader(viewer, 'clash', () => {
-    const box = { boxMin: state.box?.min, boxMax: state.box?.max };
-    if (isMulti()) return { clashes: state.picked, ...box };
+    const sec = clashSection.sceneExtra();
+    if (isMulti()) return { clashes: state.picked, ...sec };
     const d = state.current;
     if (!d) return {};
-    return { clash: d.summary.id, ...box };
+    return { clash: d.summary.id, ...sec };
   });
   navLoader.onScene = (scene, full) => {
     const n = isMulti() ? `${state.picked.length} clashes together · ` : '';
@@ -879,12 +877,12 @@ function initViewer() {
     beforeName: () => state.doc?.name || '',
     conflict: () => pollCompare(),
   };
-  views = new ViewsScreen({ toast, compare: compareHooks });
+  views = new ViewsScreen({ toast, compare: compareHooks, doc: () => state.doc });
   review = new ReviewScreen({ toast, toggleFull, compare: compareHooks, onCount: (n) => { $('reviewCount').textContent = n ? String(n) : ''; } });
   updateModeButtons();
   viewer.on('render', renderLabels);
   bindMarkerPicking(viewer, $('canvas3d'), $('markerTip'));
-  bindBoxEvents(viewer);
+  clashSection.attach(viewer);
   window.__viewer = viewer;   // for the built-in self-test and browser checks
   window.__views = views;
   window.__review = review;
@@ -912,7 +910,7 @@ function reviewCamera(v) {
 async function commentOnClash() {
   if (!viewer || !state.doc) return;
   const d = state.current;
-  let section = viewer.box ? { mode: 'box', boxMin: viewer.box.min.slice(), boxMax: viewer.box.max.slice() } : null;
+  let section = clashSection.capture();
   let name, source;
   if (isMulti()) {
     name = `${state.picked.length} clashes`;
@@ -945,7 +943,7 @@ async function commentOnViewpoint() {
     folder: (v.folders || []).join(' / '),
     source: `the viewpoint "${v.name}" of the NWD`,
     camera: moved ? reviewCamera(views.viewer) : { ...v.camera },
-    section: v.planes.length ? { mode: 'planes', planes: v.planes.map((p) => ({ point: p.slice(0, 3), normal: p.slice(3, 6), enabled: true, alignment: 'custom' })) } : null,
+    section: views.section.capture(),
     // the markups only fit the saved camera
     redlines: moved ? [] : v.redlines.map((r) => ({ kind: r.kind, points: r.points.slice(), text: r.text, color: r.color, thickness: r.thickness })),
   });
@@ -1015,7 +1013,7 @@ async function selectResult(id, scroll = true, pos = null) {
     }
     if (token !== selectResult.token) return;
     state.current = detail;
-    resetBox();
+    sectionFollowsClash();
     renderDetails(detail);
     if (!onClashScreen()) return;
     if (state.viewMode === 'navis') await showNavisworksView();
@@ -1046,7 +1044,9 @@ async function showClashScene() {
     // as much of what is around as the Detail setting loads in the other views
     const level = detailLevel();
     const more = level === 'all' ? '&all=1' : `&budget=${DETAIL[level]}`;
-    const buf = await api.getBuffer(`/api/results/${d.summary.id}/scene?margin=${$('contextMargin').value}${more}`);
+    // with a section box, the box says how much of the model to show: it is loaded as the view moves (below)
+    const box = clashSection.box;
+    const buf = await api.getBuffer(`/api/results/${d.summary.id}/scene?margin=${box ? 0 : $('contextMargin').value}${more}`);
     if (token !== showClashScene.token || state.current !== d || state.viewMode !== 'clash') return;
     const scene = parseScene(buf);
     viewer.clear();
@@ -1055,13 +1055,15 @@ async function showClashScene() {
     state.markerRadius = markerSize();
     viewer.marker(d.point, state.markerRadius);
     viewer.setCamera(clashCameras(viewer, d).focus);
-    viewer.setSections([], state.box);
+    clashSection.applyTo(viewer);
+    clashSection.updateGizmo();
     state.sceneOf = d;
     takePendingCamera();
     syncAfter();
+    if (box) { state.pivotSet = true; navLoader.start(); }
     if (!scene.batches.some((b) => b.role !== 0)) { $('viewerMsg').textContent = 'The geometry of these two items could not be found in the file.'; $('viewerMsg').hidden = false; }
     // the nearest objects fill the close-up first: say so when some around the clash did not fit
-    if (scene.info.shown < scene.info.inView) showSceneStatus($('viewerStatus'), { ...scene.info, near: true });
+    if (!box && scene.info.shown < scene.info.inView) showSceneStatus($('viewerStatus'), { ...scene.info, near: true });
   } catch (e) {
     if (token === showClashScene.token) { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; }
   } finally {
@@ -1106,14 +1108,15 @@ async function showNavisworksView() {
   const cams = clashCameras(viewer, d);
   const cam = cams.saved || { ...cams.focus, fov: Math.PI / 3 };
   viewer.setCamera(cam);
-  const box = state.box;
-  viewer.setSections([], box);
+  const box = clashSection.box;
+  clashSection.applyTo(viewer);
+  clashSection.updateGizmo();
   const u = units();
   const size = cam.orthographic ? cam.height * 0.006 : 0.05 * u;
   state.markerRadius = Math.min(0.3 * u, Math.max(0.03 * u, size));
   viewer.marker(d.point, state.markerRadius);
   state.pivotSet = !!box;
-  if (box) withoutReload(() => viewer.fitModelBox(box));
+  if (box) withoutReload(() => viewer.fitModelBox(boxExtent(box)));
   if (!cams.saved) toast('This clash has no saved Navisworks viewpoint; showing it from the side.');
   withoutReload(takePendingCamera);
   syncAfter();
@@ -1192,7 +1195,7 @@ function pickClashes(ids, { focus = null, label = '' } = {}) {
   renderMultiDetails();
   updateModeButtons();
   applyViewOptions();
-  resetBox();
+  sectionFollowsClash();
   if (onClashScreen()) return showMulti();
 }
 
@@ -1268,7 +1271,8 @@ async function showMulti() {
   newSubject(`multi:${state.picked.join(',')}`);
   const rows = pickedRows();
   viewer.setCamera(viewer.overviewCamera(rows.map((r) => r.point)));
-  viewer.setSections([], state.box);
+  clashSection.applyTo(viewer);
+  clashSection.updateGizmo();
   viewer.setMarkers(rows.map((r) => ({ point: r.point, color: markerColor(r) })), state.picked.indexOf(state.selectedId));
   state.pivotSet = true;   // orbit around the middle of the clashes
   withoutReload(takePendingCamera);
@@ -1531,7 +1535,7 @@ function ensureAfterViewer() {
   };
   linkViews(viewer, afterViewer, comparing);
   bindMarkerPicking(afterViewer, $('canvasAfter'), $('markerTipAfter'));
-  bindBoxEvents(afterViewer);
+  clashSection.attach(afterViewer);
   applyViewOptions();
   window.__afterViewer = afterViewer;   // for browser checks
 }
@@ -1548,16 +1552,17 @@ function afterMissing() {
 /** What the newer file's view loads: the same clash or clashes, box and part of the model as the clash report's. */
 function afterRequest() {
   if (!comparing() || !afterReady()) return null;
-  const box = { boxMin: state.box?.min, boxMax: state.box?.max };
-  if (isMulti()) return { clashes: state.picked, ...box };
+  const sec = clashSection.sceneExtra();
+  if (isMulti()) return { clashes: state.picked, ...sec };
   const d = state.current;
   if (!d) return null;
-  if (state.viewMode === 'navis') return { clash: d.summary.id, ...box };
+  // the Navisworks view, or a section box (which says how much of the model to show), as on the left
+  if (state.viewMode === 'navis' || clashSection.box) return { clash: d.summary.id, ...sec };
   // clash view: the two items and the model this far around them, as on the left
   const m = Number($('contextMargin').value);
-  if (!(m > 0)) return { clash: d.summary.id, ...box, itemsOnly: true };
+  if (!(m > 0)) return { clash: d.summary.id, ...sec, itemsOnly: true };
   const around = sectionBox(d, m);
-  return { clash: d.summary.id, ...box, aroundMin: around.min, aroundMax: around.max };
+  return { clash: d.summary.id, ...sec, aroundMin: around.min, aroundMax: around.max };
 }
 
 
@@ -1576,8 +1581,7 @@ function syncAfter() {
   if (!comparing() || (!state.current && !isMulti()) || !viewer.hasOrigin) { afterViewer.render(); return; }
   afterViewer.shareOrigin(viewer);
   afterViewer.copyView(viewer);
-  afterViewer.setSections([], state.box);
-  afterViewer.setBoxEditing(state.boxEdit);
+  clashSection.applyTo(afterViewer);
   if (isMulti()) afterViewer.setMarkers(viewer.markerList.slice(), state.picked.indexOf(state.selectedId));
   else afterViewer.marker(state.current.point, state.markerRadius);
   if (afterReady()) afterLoader.start(); else afterViewer.render();
@@ -1754,136 +1758,110 @@ async function closeAfter() {
   review?.afterChanged();
 }
 
-// ---------- the section box ----------
+// ---------- section planes and box ----------
 
-const FACES = [['Top', 2, 1], ['Bottom', 2, -1], ['East (+X)', 0, 1], ['West (−X)', 0, -1], ['North (+Y)', 1, 1], ['South (−Y)', 1, -1]];
-const allViews = () => [viewer, comparing() ? afterViewer : null].filter(Boolean);
-const copyBox = (b) => (b ? { min: b.min.slice(), max: b.max.slice() } : null);
+const CLASH_MARGINS = [['0.5', '0.5 m'], ['1', '1 m'], ['3', '3 m'], ['8', '8 m']];
 
-/** The box the Section box tool asks for, around the clash or clashes shown; null when it is off. */
-function boxAround() {
-  const m = Number($('sectionBox').value);
-  if (!(m > 0)) return null;
+/** The space (metres) a box around the clash leaves around it (kept between runs). */
+function clashMargin() {
+  const m = Number(store.get('clashBoxMargin', store.get('sectionBox', '1')));
+  // one of the choices (the 0.10 list went up to 20 m)
+  return CLASH_MARGINS.some(([v]) => Number(v) === m) ? m : m > 8 ? 8 : 1;
+}
+
+/** A box around the clash shown (or the clashes shown together), with the space chosen around it. */
+function boxAroundClash() {
+  const m = clashMargin();
   if (isMulti()) return multiBox(m);
   return state.current ? sectionBox(state.current, m) : null;
 }
 
-/** A new clash, or a new size in Section box: the box starts again around what is shown. */
-function resetBox() {
-  state.boxBase = boxAround();
-  setBox(copyBox(state.boxBase));
-  state.boxRange = null;
+/** A box around one item (1 or 2) of the clash shown: what the item's own shapes span. */
+async function boxAroundItem(i) {
+  const node = !isMulti() && state.current?.[`item${i}`]?.summary?.node;
+  if (node == null || node === false || node < 0) return null;
+  const b = await api.postJson('/api/bounds', { nodes: [node] });
+  if (!b.found) return null;
+  const pad = 0.3 * units();
+  return { min: b.min.map((v) => v - pad), max: b.max.map((v) => v + pad) };
 }
 
-/** Use this box (null: none) in the views; reload: also load what it now holds. */
-function setBox(box, { reload = false, live = false } = {}) {
-  state.box = copyBox(box);
-  if (!box) state.boxEdit = false;
-  for (const v of allViews()) {
-    if (live) v.moveBox(box); else v.setSections([], box);
-    v.setBoxEditing(state.boxEdit && !!box);
+function makeClashSection() {
+  clashSection = new SectionTool({
+    host: $('viewers'), seg: $('clashSecSeg'), below: () => document.querySelector('#viewers > .viewer-tools'),
+    viewer: () => viewer, others: () => (comparing() && afterViewer ? [afterViewer] : []),
+    unit: units, bounds: () => state.doc?.bounds, toast,
+    defaultBox: boxAroundClash,
+    around: [
+      { key: 'clash', label: 'Clash', title: 'A box around the clash (or the clashes shown together), with the space chosen below', none: 'Choose a clash first.', box: boxAroundClash },
+      { key: 'item1', label: 'Item 1', title: 'A box around item 1 (red) of the clash', none: 'Show one clash to put the box around one of its items.', box: () => boxAroundItem(1) },
+      { key: 'item2', label: 'Item 2', title: 'A box around item 2 (green) of the clash', none: 'Show one clash to put the box around one of its items.', box: () => boxAroundItem(2) },
+    ],
+    margin: { choices: CLASH_MARGINS, get: clashMargin, set: (v) => store.set('clashBoxMargin', v) },
+    onChange: ({ reload, live }) => clashSectionChanged(reload, live),
+  });
+  restoreClashSectionMode();
+}
+
+/** Planes or a box, as last time (the cut itself is made for each clash shown). */
+function restoreClashSectionMode() {
+  if (!clashSection) return;
+  const legacy = Number(store.get('sectionBox', '0')) > 0 ? 'box' : 'off';
+  const mode = store.get('clashSection', legacy);
+  clashSection.sec.mode = mode === 'box' || mode === 'planes' ? mode : 'off';
+  clashSection.render();
+  renderAroundTool();
+}
+
+/** A clash (or clashes) is shown: the box goes around it, the planes through it (keeping their directions). */
+function sectionFollowsClash() {
+  const s = clashSection;
+  if (!s || s.mode === 'off') return;
+  if (s.mode === 'box') {
+    const b = boxAroundClash();
+    if (b) s.sec.box = b;
+  } else {
+    const c = isMulti() ? multiBox(0) : null;
+    const p = c ? c.min.map((v, k) => (v + c.max[k]) / 2) : state.current?.point;
+    if (!p) return;
+    if (!s.sec.planes.some(Boolean)) s.sec.planes[0] = { point: p.slice(), normal: [0, 0, -1], enabled: true, alignment: 'top' };
+    else for (const pl of s.sec.planes) if (pl) pl.point = p.slice();
   }
-  $('btnBoxEdit').hidden = !box;
-  $('btnBoxEdit').setAttribute('aria-pressed', String(state.boxEdit));
-  $('boxPanel').hidden = !(state.boxEdit && box);
-  if (state.boxEdit && box) renderBoxPanel();
-  if (reload) reloadInBox();
+  s.render();
+}
+
+/** With a section box, the box says how much of the model the clash view shows: Around has no say. */
+function renderAroundTool() {
+  const box = !!clashSection?.box;
+  $('contextMargin').disabled = box;
+  $('aroundTool').title = box ? 'The section box says how much of the model is shown' : 'How much of the model around the clash to show';
+}
+
+/** The cut changed. live: a face or plane is being dragged; reload: load what it now holds. */
+function clashSectionChanged(reload, live) {
+  if (live) {
+    // All objects: load what the box uncovers as it grows
+    navLoader?.sectionMoved();
+    afterLoader?.sectionMoved();
+    return;
+  }
+  store.set('clashSection', clashSection.mode);
+  renderAroundTool();
+  if (!reload || !onClashScreen() || !viewer) return;
+  if (state.viewMode === 'clash' && !isMulti() && state.current) {
+    // the close-up: with a box, what the box holds, loaded as the view moves; without, the model around the items
+    const streaming = !!clashSection.box;
+    if (streaming !== navLoader.active) { showClashScene(); return; }
+    if (streaming) navLoader.load({ quick: false });
+    if (afterLoader?.active) afterLoader.load({ quick: false });
+    return;
+  }
+  reloadInBox();
 }
 
 function reloadInBox() {
   if (navLoader?.active) navLoader.load({ quick: false });
   if (afterLoader?.active) afterLoader.load({ quick: false });
-}
-
-/** A face dragged in one view moves in the other too; letting go loads what the box now holds. */
-function bindBoxEvents(v) {
-  v.on('boxchange', (box) => {
-    state.box = copyBox(box);
-    for (const o of allViews()) if (o !== v) o.moveBox(box);
-    renderBoxPanel();
-  });
-  v.on('boxdone', (box) => {
-    state.box = copyBox(box);
-    renderBoxPanel();
-    reloadInBox();
-  });
-}
-
-function toggleBoxEdit(on = !state.boxEdit) {
-  state.boxEdit = on && !!state.box;
-  setBox(state.box);
-  placeBoxPanel();
-}
-
-/** The panel sits under the tools, which can wrap onto two lines. */
-function placeBoxPanel() {
-  const tools = document.querySelector('#viewers > .viewer-tools');
-  if (tools) $('boxPanel').style.top = `${tools.offsetTop + tools.offsetHeight + 6}px`;
-}
-
-/** The Top and Bottom sliders reach from below the box to above it; the values are shown in metres. */
-function renderBoxPanel() {
-  const b = state.box;
-  if (!b || $('boxPanel').hidden) return;
-  const u = units();
-  const base = state.boxBase || b;
-  let r = state.boxRange;
-  if (!r) {
-    const ext = Math.max(2 * u, (base.max[2] - base.min[2]) * 0.5);
-    r = state.boxRange = { lo: Math.min(base.min[2], b.min[2]) - ext, hi: Math.max(base.max[2], b.max[2]) + ext };
-  }
-  r.lo = Math.min(r.lo, b.min[2]);
-  r.hi = Math.max(r.hi, b.max[2]);
-  for (const [id, v] of [['boxTop', b.max[2]], ['boxBottom', b.min[2]]]) {
-    const el = $(id);
-    el.min = r.lo; el.max = r.hi;
-    if (document.activeElement !== el || !el.matches(':active')) el.value = v;
-    $(`${id}Val`).textContent = `${(v / u).toFixed(2)} m`;
-  }
-}
-
-/** Move one face of the box by a step: in (−1) or out (+1). */
-function stepFace(axis, sign, dir) {
-  const b = copyBox(state.box);
-  if (!b) return;
-  const step = Number($('boxStep').value) * units() * dir;
-  const least = 0.02 * units();
-  if (sign > 0) b.max[axis] = Math.max(b.min[axis] + least, b.max[axis] + step);
-  else b.min[axis] = Math.min(b.max[axis] - least, b.min[axis] - step);
-  setBox(b, { reload: true, live: true });
-}
-
-function bindBoxPanel() {
-  $('boxFaces').innerHTML = FACES.map(([name, axis, sign]) => {
-    const face = name.split(' ')[0].toLowerCase();
-    return `<span>${name}</span><span class="pm"><button data-axis="${axis}" data-sign="${sign}" data-dir="-1" title="Move the ${face} face in (smaller box)">−</button><button data-axis="${axis}" data-sign="${sign}" data-dir="1" title="Move the ${face} face out (bigger box)">+</button></span>`;
-  }).join('');
-  $('boxFaces').onclick = (e) => {
-    const b = e.target.closest('button[data-axis]');
-    if (b) stepFace(Number(b.dataset.axis), Number(b.dataset.sign), Number(b.dataset.dir));
-  };
-  const slide = (id, top) => {
-    const el = $(id);
-    el.oninput = () => {
-      const b = copyBox(state.box);
-      if (!b) return;
-      const least = 0.02 * units();
-      const v = Number(el.value);
-      if (top) b.max[2] = Math.max(b.min[2] + least, v); else b.min[2] = Math.min(b.max[2] - least, v);
-      setBox(b, { live: true });
-    };
-    el.onchange = () => reloadInBox();
-  };
-  slide('boxTop', true);
-  slide('boxBottom', false);
-  $('boxStep').value = String(store.get('boxStep', '0.5'));
-  $('boxStep').onchange = () => store.set('boxStep', $('boxStep').value);
-  $('btnBoxEdit').onclick = () => toggleBoxEdit();
-  $('btnBoxDone').onclick = () => toggleBoxEdit(false);
-  $('btnBoxReset').onclick = () => {
-    state.boxRange = null;
-    setBox(copyBox(state.boxBase), { reload: true });
-  };
 }
 
 // ---------- export ----------
@@ -2001,7 +1979,7 @@ function captureProgress() {
       groupBy: state.groupBy, sort: state.sort, foldAll: state.foldAll, flipped: [...state.flipped], groupsFirst: state.groupsFirst,
       viewMode: state.viewMode, ghost: state.ghost,
       camera: viewer && shown && viewer.hasOrigin ? viewer.cameraState() : null,
-      box: state.box,
+      section: clashSection?.capture() || null,
     },
     compare: compareState() !== 'none' && state.compare.status?.file ? { after: state.compare.status.file, view: state.compareView } : null,
     views: views.state(),
@@ -2091,7 +2069,9 @@ async function applyProgress(s) {
       state.pendingCamera = c.camera ? { subject: picked.length > 1 ? `multi:${picked.join(',')}` : `clash:${id}`, camera: c.camera } : null;
       if (picked.length > 1) await pickClashes(picked, { focus: c.clash, label: c.pickLabel || '' });
       else if (id != null) await selectResult(id, true);
-      if (c.box) setBox(c.box, { reload: onClashScreen() });
+      // the section (a 0.9 file kept only a box)
+      const sec = c.section || (c.box ? { mode: 'box', boxMin: c.box.min, boxMax: c.box.max, boxRotation: c.box.rot || null } : null);
+      if (sec) clashSection.set(sec, { reload: true });
       applyViewOptions();
     }
     if (s.compare?.after && !(state.compare.status?.file && samePath(state.compare.status.file, s.compare.after))) {
@@ -2226,22 +2206,11 @@ function bind() {
   $('highlightItems').onchange = applyViewOptions;
   $('contextMargin').onchange = () => { if (state.current && state.viewMode === 'clash' && !isMulti()) showClashScene(); };
   // the close-up of one clash is not loaded by a ViewLoader: it follows the Detail setting here
-  window.addEventListener('detailchange', () => { if (onClashScreen() && state.current && state.viewMode === 'clash' && !isMulti()) showClashScene(); });
-  $('sectionBox').value = store.get('sectionBox', '0');
-  $('sectionBox').onchange = () => {
-    store.set('sectionBox', $('sectionBox').value);
-    resetBox();
-    if (!state.current && !isMulti()) return;
-    const box = state.box;
-    // zoom to the box; moving the camera loads what is in it (the other view of Compare follows)
-    if (box) { state.pivotSet = true; viewer.fitModelBox(box); } else reloadInBox();
-  };
-  bindBoxPanel();
+  window.addEventListener('detailchange', () => { if (onClashScreen() && state.current && state.viewMode === 'clash' && !isMulti() && !clashSection?.box) showClashScene(); });
   $('btnAfterAdd').onclick = chooseAfter;
   $('btnAfterChange').onclick = chooseAfter;
   $('btnAfterClose').onclick = closeAfter;
   for (const b of document.querySelectorAll('.cmp-seg [data-cmp]')) b.onclick = () => setCompareView(b.dataset.cmp);
-  window.addEventListener('resize', placeBoxPanel);
 
   bindMenu('exportMenu', () => {
     const n = state.shownAll.length;
@@ -2277,6 +2246,9 @@ function bind() {
       if (e.key === 'Escape' && document.body.classList.contains('full-view')) toggleFull(false);
       return;
     }
+    // Esc: stop choosing a surface for the section first
+    const sec = onClashScreen() ? clashSection : state.screen === 'views' ? views.section : null;
+    if (e.key === 'Escape' && sec?.picking) { sec.stopPicking(); return; }
     if (e.key === 'Escape' && document.body.classList.contains('full-view') && !(onClashScreen() && isMulti())) { toggleFull(false); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && onClashScreen()) { e.preventDefault(); pickAllShown(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2292,12 +2264,7 @@ function bind() {
     if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } else if (k === 'c') setViewMode('clash');
     else if (k === 'v') setViewMode('navis');
     else if (k === 'f') fitItems();
-    else if (k === 'b' && (state.current || isMulti())) {
-      const sel = $('sectionBox');
-      if (sel.value !== '0') state.lastBox = sel.value;
-      sel.value = sel.value === '0' ? state.lastBox || '3' : '0';
-      sel.dispatchEvent(new Event('change'));
-    }
+    else if ((k === 'b' || k === 'p') && (state.current || isMulti())) clashSection.key(e);
   });
 
   // drag and drop an NWD file; dragging anything else (such as selected text) shows no hint. Once a clash
@@ -2358,10 +2325,6 @@ function bind() {
     split.onpointerup = () => { split.onpointermove = null; };
   };
 
-  // arrows or dots on the faces of the section box, here and in Review
-  const syncHandles = () => { for (const b of document.querySelectorAll('[data-handles]')) b.setAttribute('aria-pressed', String(b.dataset.handles === Viewer3D.handleStyle)); };
-  for (const b of document.querySelectorAll('#boxPanel [data-handles]')) b.onclick = () => { Viewer3D.handleStyle = b.dataset.handles; syncHandles(); };
-  syncHandles();
   $('btnToReview').onclick = () => commentOnClash().catch((e) => toast(e.message, 5000));
   $('btnViewToReview').onclick = () => commentOnViewpoint().catch((e) => toast(e.message, 5000));
   for (const b of document.querySelectorAll('[data-full]')) b.onclick = () => toggleFull();

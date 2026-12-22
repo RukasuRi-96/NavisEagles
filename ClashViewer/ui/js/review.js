@@ -2,7 +2,8 @@
 // planes or a box, markups (redlines) and comments. The review of each NWD is kept on this computer and
 // exported as Navisworks viewpoints XML, for someone with Navisworks Manage to import into the NWD.
 import * as api from './api.js';
-import { Viewer3D, copyBox, boxExtent, boxCorners, squareBox } from './viewer3d.js';
+import { Viewer3D } from './viewer3d.js';
+import { SectionTool } from './section.js';
 import { ViewLoader, showSceneStatus, DETAIL, detailLevel, setDetailLevel } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { RedlinePad } from './redline.js';
@@ -13,22 +14,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const STATUS = { new: 'New', active: 'Active', approved: 'Approved', resolved: 'Resolved' };
-// Navisworks' plane alignments: the normal points to the side kept (Top keeps what is below)
-const ALIGN = {
-  top: { n: [0, 0, -1], axis: 2, label: 'Height', flip: 'bottom' },
-  bottom: { n: [0, 0, 1], axis: 2, label: 'Height', flip: 'top' },
-  front: { n: [0, 1, 0], axis: 1, label: 'Y', flip: 'back' },
-  back: { n: [0, -1, 0], axis: 1, label: 'Y', flip: 'front' },
-  left: { n: [1, 0, 0], axis: 0, label: 'X', flip: 'right' },
-  right: { n: [-1, 0, 0], axis: 0, label: 'X', flip: 'left' },
-};
-const SLOT_ALIGN = ['top', 'bottom', 'front', 'back', 'left', 'right'];
 const COLORS = [['#e53935', 'Red'], ['#1e88e5', 'Blue'], ['#43a047', 'Green'], ['#fb8c00', 'Orange'], ['#fdd835', 'Yellow'], ['#212121', 'Black'], ['#ffffff', 'White']];
 const KIND = { cloud: 'Cloud', arrow: 'Arrow', line: 'Line', ellipse: 'Ellipse', freehand: 'Freehand', text: 'Text' };
-const BOX_FACES = [['top', 2, 1, 'Top'], ['bottom', 2, 0, 'Bottom'], ['back', 1, 1, 'Back (+Y)'], ['front', 1, 0, 'Front (−Y)'], ['right', 0, 1, 'Right (+X)'], ['left', 0, 0, 'Left (−X)']];
 
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const unit3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)));
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -56,7 +44,22 @@ export class ReviewScreen {
     this.undoList = [];
     this.collapsed = new Set();
     this.author = localStorage.getItem('reviewAuthor') || '';
-    this.sec = this.emptySection();
+    this.section = new SectionTool({
+      host: $('rvViewer'), seg: document.querySelector('#reviewWorkspace .rv-bar'),
+      viewer: () => this.viewer, unit: () => this.unit, bounds: () => this.doc?.bounds,
+      toast: (t, ms) => this.toast(t, ms), hint: (t) => this.hint(t),
+      onPickStart: () => this.setTool(null),
+      onChange: ({ reload, live }) => {
+        if (!this.viewer) return;
+        if (live) this.loader.sectionMoved(); else if (reload) this.loader.load({ quick: false });
+      },
+      onEdit: () => { if (this.current) { this.changed = true; this.markChanged(); } },
+      around: [{
+        key: 'selection', label: 'Selection', title: 'A box around the objects selected (⬚ Select, or the selection tree)',
+        none: 'Select an object first: ⬚ Select and click it, or pick it in the selection tree.',
+        box: () => this.selectionBox(),
+      }],
+    });
     this.tree = new SelectionTree({
       list: $('rvTree'), toast: (t, ms) => this.toast(t, ms),
       onChange: () => this.selectionChanged(),
@@ -64,8 +67,6 @@ export class ReviewScreen {
     });
     this.bindUi();
   }
-
-  emptySection() { return { mode: 'off', planes: [null, null, null, null, null, null], active: 0, box: null, panel: false, gizmo: 'move' }; }
 
   get current() { return this.views.find((v) => v.id === this.currentId) || null; }
 
@@ -85,7 +86,6 @@ export class ReviewScreen {
     this.loaded = false;
     this.started = false;
     this.pendingOpen = null;
-    this.sec = this.emptySection();
     this.tree.reset();
     this.propsToken = (this.propsToken || 0) + 1;
     $('rvProps').hidden = true;
@@ -95,14 +95,12 @@ export class ReviewScreen {
     this.afterLoader?.stop();
     this.model = 'before';
     this.renderModel();
+    this.section.reset();
     if (this.viewer) {
       this.viewer.clear();
-      this.viewer.setPlaneGizmo(null);
-      this.viewer.setSections([], null);
       this.viewer.render();
     }
     $('rvMarkup').replaceChildren();
-    this.renderSectionUi();
     this.loading = this.load();
   }
 
@@ -209,10 +207,7 @@ export class ReviewScreen {
       this.drawOverlay();
     });
     v.on('pick', (p) => this.onPick(p));
-    v.on('planechange', (g) => this.onGizmo(g, false));
-    v.on('planedone', (g) => this.onGizmo(g, true));
-    v.on('boxchange', (b) => { this.sec.box = b; this.syncBoxUi(); });
-    v.on('boxdone', (b) => { this.sec.box = b; this.syncBoxUi(); this.sectionChanged(true); });
+    this.section.attach(v);
     this.pad = new RedlinePad({
       host: $('rvViewer'), svg: $('rvDraft'), viewer: v,
       onBegin: () => this.beginMarkup(),
@@ -226,10 +221,17 @@ export class ReviewScreen {
 
   /** The section to draw with each scene request (the model shows in its own colours, as Navisworks will show the viewpoint). */
   sceneExtra() {
-    const s = this.viewerSection();
-    const extra = { planes: s.planes, ...this.tree.request() };
-    if (s.box) { const e = boxExtent(s.box); extra.boxMin = e.min; extra.boxMax = e.max; }
-    return extra;
+    return { ...this.section.sceneExtra(), ...this.tree.request() };
+  }
+
+  /** A box around the objects selected (null: none, or none of them has a shape). */
+  async selectionBox() {
+    const nodes = [...this.tree.selected];
+    if (!nodes.length) return null;
+    const b = await api.postJson('/api/bounds', { nodes });
+    if (!b.found) return null;
+    const pad = 0.3 * this.unit;
+    return { min: b.min.map((v) => v - pad), max: b.max.map((v) => v + pad) };
   }
 
   /** The whole model, from above at an angle. */
@@ -246,7 +248,7 @@ export class ReviewScreen {
     this.moved = true;
     this.pivotSet = false;
     this.drawOverlay();
-    this.updateGizmo();
+    this.section.updateGizmo();
     this.loader.start();
   }
 
@@ -315,15 +317,13 @@ export class ReviewScreen {
     if (!v) return;
     this.draft = null;
     this.currentId = id;
-    this.sec = this.sectionFrom(v.section, this.sec);
     this.viewer.clear();
     this.applyCamera(v);
-    this.applySection(false, true);
+    this.section.set(v.section);
     this.changed = false;
     this.pivotSet = false;
     this.renderList(scroll);
     this.renderDetail();
-    this.renderSectionUi();
     $('rvStatus').textContent = '';
     this.loader.start();
   }
@@ -333,7 +333,7 @@ export class ReviewScreen {
     this.viewer.setCamera({ ...c, fit: true, distance: c.focal > 0 ? c.focal : undefined });
     this.moved = false;
     this.drawOverlay();
-    this.updateGizmo();
+    this.section.updateGizmo();
   }
 
   backToSaved() {
@@ -361,15 +361,7 @@ export class ReviewScreen {
     };
   }
 
-  captureSection() {
-    const s = this.sec;
-    if (s.mode === 'planes') {
-      const planes = s.planes.filter(Boolean).map((p) => clone(p));
-      return planes.length ? { mode: 'planes', planes } : null;
-    }
-    if (s.mode === 'box' && s.box) return { mode: 'box', boxMin: s.box.min.slice(), boxMax: s.box.max.slice(), boxRotation: s.box.rot ? s.box.rot.slice() : null };
-    return null;
-  }
+  captureSection() { return this.section.capture(); }
 
   /** The name, or the name with a number after it when another viewpoint has it already. */
   uniqueName(name) {
@@ -458,18 +450,16 @@ export class ReviewScreen {
     const d = this.draft;
     if (!d) return;
     this.currentId = null;
-    this.sec = this.sectionFrom(d.section, this.sec);
     this.viewer.clear();
     this.viewer.setCamera({ ...d.camera, fit: true, distance: d.camera.focal > 0 ? d.camera.focal : undefined });
     this.moved = false;
-    this.applySection(false, true);
+    this.section.set(d.section);
     this.changed = false;
     this.pivotSet = false;
     this.drawOverlay();
-    this.updateGizmo();
+    this.section.updateGizmo();
     this.renderList();
     this.renderDetail();
-    this.renderSectionUi();
     $('rvStatus').textContent = '';
     this.loader.start();
   }
@@ -585,7 +575,7 @@ export class ReviewScreen {
   }
 
   setTool(tool) {
-    this.stopPicking();
+    this.section.stopPicking();
     const select = tool === 'select';
     this.pad?.setTool(select ? null : tool);
     if (this.viewer) this.viewer.selectMode = select;
@@ -615,7 +605,7 @@ export class ReviewScreen {
     return {
       view: this.currentId, draft: this.draft ? clone(this.draft) : null,
       camera: this.viewer && this.started && this.moved ? this.viewer.cameraState() : null,
-      section: this.captureSection(), sectionPanel: this.sec.panel,
+      section: this.captureSection(), sectionPanel: this.section.sec.panel,
       tree: this.tree.state(), treeOpen: this.treeOpen,
       detail: detailLevel(), ghost: $('rvGhost').checked, markups: $('rvShowMarkups').checked,
       model: this.model,
@@ -659,14 +649,14 @@ export class ReviewScreen {
     this.viewer.setOptions({ ghost: $('rvGhost').checked });
     if (r.view && this.views.some((v) => v.id === r.view)) this.open(r.view);
     else if (r.draft?.camera) { this.draft = r.draft; this.openDraft(); } else this.home();
-    this.sec = this.sectionFrom(r.section, { panel: !!r.sectionPanel, gizmo: this.sec.gizmo });
+    this.section.sec.panel = !!r.sectionPanel;
+    this.section.set(r.section);
     if (r.camera) {
       this.viewer.restoreCamera(r.camera);
       this.moved = true;
       this.drawOverlay();
     }
-    this.applySection(false, true);
-    this.renderSectionUi();
+    this.section.updateGizmo();
     this.loader.load({ quick: false });
   }
 
@@ -779,285 +769,6 @@ export class ReviewScreen {
     this.renderDetail();
     this.renderList();
     $('rvCommentText')?.focus();
-  }
-
-  // ---------- section planes and box ----------
-
-  /** The working section from a viewpoint's (keeping the panel as it is). */
-  sectionFrom(section, was) {
-    const s = this.emptySection();
-    s.panel = was?.panel || false;
-    s.gizmo = was?.gizmo || 'move';
-    if (section?.mode === 'planes' && section.planes?.length) {
-      s.mode = 'planes';
-      section.planes.slice(0, 6).forEach((p, i) => { s.planes[i] = clone(p); });
-      s.active = Math.max(0, s.planes.findIndex((p) => p?.enabled));
-    } else if (section?.mode === 'box' && section.boxMin && section.boxMax) {
-      s.mode = 'box';
-      s.box = copyBox({ min: section.boxMin, max: section.boxMax, rot: section.boxRotation || null });
-    }
-    return s;
-  }
-
-  /** The cut for the viewer and the scene requests: planes as [point, normal], or a box. */
-  viewerSection() {
-    const s = this.sec;
-    if (s.mode === 'planes') return { planes: s.planes.filter((p) => p?.enabled).map((p) => [...p.point, ...p.normal]), box: null };
-    if (s.mode === 'box' && s.box) return { planes: [], box: s.box };
-    return { planes: [], box: null };
-  }
-
-  /** Apply the section to the view. reload: fetch what it uncovers; whole: rebuild the cut (not just move planes). */
-  applySection(reload, whole = false) {
-    if (!this.viewer) return;
-    const s = this.viewerSection();
-    if (!whole && this.sec.mode === 'planes' && !this.viewer.box && (this.viewer.planes?.length || 0) === s.planes.length) this.viewer.movePlanes(s.planes);
-    else this.viewer.setSections(s.planes, s.box);
-    this.viewer.setBoxEditing(this.sec.mode === 'box' && this.sec.panel);
-    this.updateGizmo();
-    if (reload) this.loader.load({ quick: false });
-  }
-
-  sectionChanged(reload, whole = false) {
-    this.applySection(reload, whole);
-    if (this.current) { this.changed = true; this.markChanged(); }
-    this.renderSectionUi();
-  }
-
-  setSectionMode(mode) {
-    const s = this.sec;
-    if (s.mode === mode && mode !== 'off') { s.panel = !s.panel; this.applySection(false); this.renderSectionUi(); return; }
-    s.mode = mode;
-    s.panel = mode !== 'off';
-    if (mode === 'planes' && !s.planes.some(Boolean)) s.planes[0] = this.newPlane('top');
-    if (mode === 'planes' && !s.planes[s.active]) s.active = s.planes.findIndex(Boolean);
-    if (mode === 'box' && !s.box) s.box = this.boxAroundView();
-    this.sectionChanged(true, true);
-  }
-
-  /** A plane of an alignment through what the view looks at. */
-  newPlane(alignment) {
-    const look = this.viewer.lookAt();
-    const a = ALIGN[alignment];
-    return { point: look.target.slice(), normal: a ? a.n.slice() : unit3(look.direction), enabled: true, alignment: a ? alignment : 'view' };
-  }
-
-  /** A box around what the view looks at, as big as the view shows, within the model. */
-  boxAroundView() {
-    const look = this.viewer.lookAt();
-    const half = Math.max(5 * this.unit, Math.min(60 * this.unit, look.distance * 0.6));
-    const min = look.target.map((v) => v - half), max = look.target.map((v) => v + half);
-    const b = this.doc?.bounds;
-    if (b) {
-      for (let k = 0; k < 3; k++) {
-        min[k] = Math.max(min[k], b.min[k] - this.unit);
-        max[k] = Math.min(max[k], b.max[k] + this.unit);
-        if (max[k] - min[k] < this.unit) { min[k] = look.target[k] - half; max[k] = look.target[k] + half; }
-      }
-    }
-    return { min, max };
-  }
-
-  activePlane() { return this.sec.mode === 'planes' ? this.sec.planes[this.sec.active] : null; }
-
-  updateGizmo() {
-    if (!this.viewer) return;
-    const p = this.activePlane();
-    if (!p || !p.enabled || !this.sec.panel) { if (this.viewer.gizmo) this.viewer.setPlaneGizmo(null); return; }
-    const b = this.doc?.bounds;
-    const diag = b ? Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) : 100 * this.unit;
-    const look = this.viewer.lookAt();
-    const size = Math.max(4 * this.unit, Math.min(diag * 0.6, look.distance * 1.4));
-    this.viewer.setPlaneGizmo({ point: p.point, normal: p.normal, size, mode: this.sec.gizmo, key: this.sec.active });
-  }
-
-  onGizmo(g, done) {
-    const p = this.activePlane();
-    if (!p) return;
-    p.point = g.point;
-    p.normal = g.normal;
-    if (this.sec.gizmo === 'rotate') p.alignment = 'custom';
-    if (done) { this.sectionChanged(true); return; }
-    const s = this.viewerSection();
-    this.viewer.movePlanes(s.planes);
-    this.syncPlaneSlider();
-  }
-
-  /** Wait for a click on the model, to lay the plane (or a face of the box) on that surface. */
-  startPicking() {
-    this.pad?.setTool(null);
-    if (this.viewer) this.viewer.selectMode = false;
-    $('rvViewer').classList.remove('selecting');
-    for (const b of document.querySelectorAll('#rvTools [data-tool]')) b.setAttribute('aria-pressed', String(!b.dataset.tool));
-    this.picking = true;
-    $('rvViewer').classList.add('picking');
-    this.hint(this.sec.mode === 'box'
-      ? 'Click a surface of the model: the box turns so that a face lies on it, cutting away the side you look from. Esc: cancel.'
-      : 'Click a surface of the model: the plane is laid on it, cutting away the side you look from. Esc: cancel.');
-  }
-
-  stopPicking() {
-    if (!this.picking) return;
-    this.picking = false;
-    $('rvViewer').classList.remove('picking');
-    this.hint('');
-    this.renderSectionUi();
-  }
-
-  pickSurface(x, y) {
-    const hit = this.viewer.surfaceAt(x, y);
-    if (!hit) { this.toast('No surface there: click on the model.'); return; }
-    if (this.sec.mode === 'box') {
-      this.stopPicking();
-      if (!this.sec.box) return;
-      this.sec.box = this.viewer.alignedBox(this.sec.box, hit.point, hit.normal);
-      this.sectionChanged(true, true);
-      return;
-    }
-    const p = this.activePlane();
-    this.stopPicking();
-    if (!p) return;
-    p.point = hit.point;
-    p.normal = hit.normal.map((v) => -v);   // cut away the side looked from
-    p.alignment = 'surface';
-    p.enabled = true;
-    this.sectionChanged(true, true);
-  }
-
-  // ---------- the section panel ----------
-
-  renderSectionUi() {
-    const s = this.sec;
-    for (const b of document.querySelectorAll('[data-sec]')) b.setAttribute('aria-pressed', String(b.dataset.sec === s.mode));
-    $('rvSecPanel').hidden = !(s.panel && s.mode !== 'off');
-    $('rvSecPanel').classList.toggle('mini', !!this.secMini);
-    $('rvSecMini').textContent = this.secMini ? '▢' : '–';
-    $('rvSecMini').title = this.secMini ? 'Show the whole panel' : 'Make this panel small: the arrows stay in the view, to drag';
-    $('rvPlanesUi').hidden = s.mode !== 'planes' || !!this.secMini;
-    $('rvBoxUi').hidden = s.mode !== 'box' || !!this.secMini;
-    $('rvBringHere').hidden = s.mode !== 'planes';
-    $('rvSecTitle').textContent = s.mode === 'box' ? 'Section box' : 'Section planes';
-    // made small: the planes to choose from and how the arrow works, on one line
-    const mini = $('rvSecMiniRow');
-    mini.hidden = !this.secMini;
-    if (this.secMini && s.mode === 'planes') {
-      mini.innerHTML = s.planes.map((p, i) => `<button class="sec-tab${p?.enabled ? ' on' : ''}${p && !p.enabled ? ' off' : ''}" data-slot="${i}" aria-pressed="${i === s.active}" title="Plane ${i + 1}">${i + 1}</button>`).join('')
-        + `<span class="seg"><button class="tool" data-gz="move" aria-pressed="${s.gizmo === 'move'}" title="Drag the arrow to move the plane">Move</button><button class="tool" data-gz="rotate" aria-pressed="${s.gizmo === 'rotate'}" title="Drag a ring to turn the plane">Rotate</button></span>`;
-    } else if (this.secMini) {
-      mini.innerHTML = `<span class="muted small">Drag a handle in the view to move a face.</span>`;
-    }
-    for (const b of document.querySelectorAll('[data-handles]')) b.setAttribute('aria-pressed', String(b.dataset.handles === Viewer3D.handleStyle));
-    if (s.mode === 'box') $('rvBoxSquare').disabled = !s.box?.rot;
-    if (s.mode === 'planes') {
-      $('rvPlaneTabs').innerHTML = s.planes.map((p, i) =>
-        `<button class="sec-tab${p?.enabled ? ' on' : ''}${p && !p.enabled ? ' off' : ''}" data-slot="${i}" aria-pressed="${i === s.active}" title="Plane ${i + 1}${p ? (p.enabled ? ' (cutting)' : ' (off)') : ' (not used)'}">${i + 1}</button>`).join('');
-      const p = s.planes[s.active];
-      $('rvPlaneNo').textContent = String(s.active + 1);
-      $('rvPlaneOn').checked = !!p?.enabled;
-      const sel = $('rvPlaneAlign');
-      sel.value = this.picking ? 'surface' : (p?.alignment && sel.querySelector(`option[value="${p.alignment}"]`) ? p.alignment : 'custom');
-      for (const id of ['rvPlaneAlign', 'rvPlanePos', 'rvPlaneFlip', 'rvGizmoMove', 'rvGizmoRotate']) $(id).disabled = !p;
-      $('rvGizmoMove').setAttribute('aria-pressed', String(s.gizmo === 'move'));
-      $('rvGizmoRotate').setAttribute('aria-pressed', String(s.gizmo === 'rotate'));
-      this.syncPlaneSlider();
-    } else if (s.mode === 'box') {
-      this.syncBoxUi();
-    }
-  }
-
-  /** The slider moves the plane: along its axis for Top, Bottom and the rest, else along its normal. */
-  planeSlider(p) {
-    const a = ALIGN[p.alignment];
-    const dir = a ? [0, 0, 0].map((_, k) => (k === a.axis ? 1 : 0)) : unit3(p.normal);
-    const b = this.doc?.bounds;
-    let lo = -100 * this.unit, hi = 100 * this.unit;
-    if (b) {
-      const vals = [];
-      for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) vals.push(dot([x, y, z], dir));
-      lo = Math.min(...vals); hi = Math.max(...vals);
-      const pad = (hi - lo) * 0.02 + this.unit;
-      lo -= pad; hi += pad;
-    }
-    const value = dot(p.point, dir);
-    return { dir, lo: Math.min(lo, value), hi: Math.max(hi, value), value, label: a ? a.label : 'Along' };
-  }
-
-  syncPlaneSlider() {
-    const p = this.activePlane();
-    const r = $('rvPlanePos');
-    if (!p) { $('rvPlanePosVal').textContent = ''; return; }
-    const s = this.planeSlider(p);
-    r.min = String(s.lo); r.max = String(s.hi); r.value = String(s.value);
-    $('rvPlaneAxis').textContent = s.label;
-    $('rvPlanePosVal').textContent = `${(s.value / this.unit).toFixed(2)} m`;
-  }
-
-  setPlanePosition(value, done) {
-    const p = this.activePlane();
-    if (!p) return;
-    const s = this.planeSlider(p);
-    const d = value - s.value;
-    p.point = p.point.map((v, k) => v + s.dir[k] * d);
-    $('rvPlanePosVal').textContent = `${(value / this.unit).toFixed(2)} m`;
-    if (done) { this.sectionChanged(true); return; }
-    this.viewer.movePlanes(this.viewerSection().planes);
-    this.updateGizmo();
-  }
-
-  setAlignment(al) {
-    const s = this.sec;
-    let p = s.planes[s.active];
-    if (!p) p = s.planes[s.active] = this.newPlane(SLOT_ALIGN[s.active]);
-    if (al === 'surface') { this.startPicking(); this.renderSectionUi(); return; }
-    this.stopPicking();
-    const look = this.viewer.lookAt();
-    if (ALIGN[al]) {
-      p.normal = ALIGN[al].n.slice();
-      // keep where it cuts along its axis when only its side changes, else go through what the view looks at
-      if (!(ALIGN[p.alignment] && ALIGN[p.alignment].axis === ALIGN[al].axis)) p.point = look.target.slice();
-    } else if (al === 'view') {
-      p.normal = unit3(look.direction);
-      p.point = look.target.slice();
-    }
-    p.alignment = al;
-    p.enabled = true;
-    this.sectionChanged(true, true);
-  }
-
-  syncBoxUi() {
-    const box = this.sec.box;
-    if (!box) return;
-    const b = this.doc?.bounds;
-    // a turned box: its faces move along its own axes, over what the model spans along them
-    const along = (axis) => {
-      if (!b) return null;
-      const a = boxCorners({ min: [0, 0, 0], max: [axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0], rot: box.rot }).at(-1);
-      const v = boxCorners(b).map((c) => dot(c, a));
-      return { min: Math.min(...v), max: Math.max(...v) };
-    };
-    for (const [face, axis, side] of BOX_FACES) {
-      const r = $(`rvBox-${face}`);
-      if (!r) continue;
-      const span = box.rot ? along(axis) : b && { min: b.min[axis], max: b.max[axis] };
-      let lo = span ? span.min : box.min[axis] - 50 * this.unit, hi = span ? span.max : box.max[axis] + 50 * this.unit;
-      const pad = (hi - lo) * 0.05 + this.unit;
-      lo = Math.min(lo - pad, box.min[axis]); hi = Math.max(hi + pad, box.max[axis]);
-      r.min = String(lo); r.max = String(hi);
-      const v = side ? box.max[axis] : box.min[axis];
-      r.value = String(v);
-      $(`rvBoxVal-${face}`).textContent = `${(v / this.unit).toFixed(2)} m`;
-    }
-  }
-
-  setBoxFace(face, value, done) {
-    const box = this.sec.box;
-    if (!box) return;
-    const [, axis, side] = BOX_FACES.find((f) => f[0] === face);
-    const least = 0.02 * this.unit;
-    if (side) box.max[axis] = Math.max(box.min[axis] + least, value); else box.min[axis] = Math.min(box.max[axis] - least, value);
-    this.viewer.moveBox(box);
-    $(`rvBoxVal-${face}`).textContent = `${((side ? box.max[axis] : box.min[axis]) / this.unit).toFixed(2)} m`;
-    if (done) this.sectionChanged(true);
   }
 
   // ---------- the list and the details ----------
@@ -1333,89 +1044,6 @@ export class ReviewScreen {
     $('rvFull').onclick = () => this.toggleFull?.();
     $('rvPanels').onclick = () => this.togglePanels();
 
-    // section
-    for (const b of document.querySelectorAll('[data-sec]')) b.onclick = () => this.setSectionMode(b.dataset.sec);
-    $('rvSecClose').onclick = () => { this.sec.panel = false; this.stopPicking(); this.applySection(false); this.renderSectionUi(); };
-    $('rvSecMini').onclick = () => { this.secMini = !this.secMini; localStorage.setItem('reviewSecMini', this.secMini ? '1' : ''); this.renderSectionUi(); };
-    this.secMini = localStorage.getItem('reviewSecMini') === '1';
-    $('rvBringHere').onclick = () => {
-      if (!this.viewer?.bringGizmo()) this.toast('Turn a plane on first.');
-    };
-    $('rvSecMiniRow').onclick = (e) => {
-      const t = e.target.closest('[data-slot]');
-      if (t) { $('rvPlaneTabs').querySelector(`[data-slot="${t.dataset.slot}"]`)?.click(); return; }
-      const g = e.target.closest('[data-gz]');
-      if (g) { this.sec.gizmo = g.dataset.gz; this.updateGizmo(); this.renderSectionUi(); }
-    };
-    for (const b of document.querySelectorAll('[data-handles]')) {
-      b.onclick = (e) => { e.preventDefault(); Viewer3D.handleStyle = b.dataset.handles; this.renderSectionUi(); };
-    }
-    $('rvBoxAlign').onclick = () => { if (this.sec.box) this.startPicking(); };
-    $('rvBoxSquare').onclick = () => {
-      if (!this.sec.box?.rot) return;
-      this.sec.box = squareBox(this.sec.box);
-      this.sectionChanged(true, true);
-    };
-    $('rvPlaneTabs').onclick = (e) => {
-      const b = e.target.closest('[data-slot]');
-      if (!b) return;
-      const i = Number(b.dataset.slot);
-      this.stopPicking();
-      this.sec.active = i;
-      if (!this.sec.planes[i]) { this.sec.planes[i] = this.newPlane(SLOT_ALIGN[i]); this.sectionChanged(true, true); return; }
-      this.updateGizmo();
-      this.renderSectionUi();
-    };
-    $('rvPlaneOn').onchange = (e) => {
-      const s = this.sec;
-      if (!s.planes[s.active]) s.planes[s.active] = this.newPlane(SLOT_ALIGN[s.active]);
-      s.planes[s.active].enabled = e.target.checked;
-      this.sectionChanged(true, true);
-    };
-    $('rvPlaneAlign').onchange = (e) => this.setAlignment(e.target.value);
-    $('rvPlanePos').oninput = (e) => this.setPlanePosition(Number(e.target.value), false);
-    $('rvPlanePos').onchange = (e) => this.setPlanePosition(Number(e.target.value), true);
-    $('rvPlaneFlip').onclick = () => {
-      const p = this.activePlane();
-      if (!p) return;
-      p.normal = p.normal.map((v) => -v);
-      if (ALIGN[p.alignment]) p.alignment = ALIGN[p.alignment].flip;
-      this.sectionChanged(true, true);
-    };
-    $('rvGizmoMove').onclick = () => { this.sec.gizmo = 'move'; this.updateGizmo(); this.renderSectionUi(); };
-    $('rvGizmoRotate').onclick = () => { this.sec.gizmo = 'rotate'; this.updateGizmo(); this.renderSectionUi(); };
-    $('rvBoxFaces').innerHTML = BOX_FACES.map(([face, , , label]) =>
-      `<label class="bp-slider"><span>${label}</span><input type="range" id="rvBox-${face}" step="any"><output id="rvBoxVal-${face}"></output></label>`).join('');
-    for (const [face] of BOX_FACES) {
-      $(`rvBox-${face}`).oninput = (e) => this.setBoxFace(face, Number(e.target.value), false);
-      $(`rvBox-${face}`).onchange = (e) => this.setBoxFace(face, Number(e.target.value), true);
-    }
-    $('rvBoxView').onclick = () => { this.sec.box = this.boxAroundView(); this.sectionChanged(true, true); };
-    $('rvBoxModel').onclick = () => {
-      const b = this.doc?.bounds;
-      if (!b) return;
-      this.sec.box = { min: b.min.map((v) => v - this.unit), max: b.max.map((v) => v + this.unit) };
-      this.sectionChanged(true, true);
-    };
-
-    // a click on the model while choosing a surface for the plane
-    const host = $('rvViewer');
-    let down = null;
-    host.addEventListener('pointerdown', (e) => {
-      if (!this.picking || e.button !== 0 || e.target !== $('rvCanvas')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      down = { x: e.clientX, y: e.clientY };
-    }, { capture: true });
-    host.addEventListener('pointerup', (e) => {
-      if (!this.picking || !down || e.button !== 0) return;
-      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5;
-      down = null;
-      if (moved) return;
-      const r = $('rvCanvas').getBoundingClientRect();
-      this.pickSurface(e.clientX - r.left, e.clientY - r.top);
-    }, { capture: true });
-
     this.bindSplitters();
     window.addEventListener('pagehide', () => this.flush());
   }
@@ -1459,7 +1087,7 @@ export class ReviewScreen {
   key(e) {
     const k = e.key.toLowerCase();
     if (e.key === 'Escape') {
-      if (this.picking) { this.stopPicking(); return true; }
+      if (this.section.picking) { this.section.stopPicking(); return true; }
       if (this.pad?.tool) { this.setTool(null); return true; }
       if (this.viewer?.selectMode) {
         if (this.tree.clearSelection()) { $('rvProps').hidden = true; this.selectionChanged(); } else this.setTool(null);
@@ -1469,8 +1097,7 @@ export class ReviewScreen {
     }
     if (e.key === 'ArrowDown') { e.preventDefault(); this.move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); this.move(-1); } else if (k === 'v') this.backToSaved();
     else if (k === 'h') this.home();
-    else if (k === 'p') this.setSectionMode(this.sec.mode === 'planes' ? 'off' : 'planes');
-    else if (k === 'b') this.setSectionMode(this.sec.mode === 'box' ? 'off' : 'box');
+    else if (k === 'p' || k === 'b') this.section.key(e);
     else if (k === 'm') { $('rvShowMarkups').checked = !$('rvShowMarkups').checked; this.drawOverlay(); }
     else if (k === 'n') { const v = this.saveNew(); this.toast(`Saved as "${v.name}"`); }
     else if (k === 't' && !e.repeat && this.compare?.has()) this.setModel(this.model === 'after' ? 'before' : 'after');

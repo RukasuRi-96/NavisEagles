@@ -364,12 +364,6 @@ canvas.on-handle { cursor: grab; }
 .bp-slider { display: grid; grid-template-columns: 46px 1fr 64px; align-items: center; gap: 6px; margin: 2px 0; }
 .bp-slider input { width: 100%; }
 .bp-slider output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
-.bp-faces { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 3px 6px; align-items: center; margin: 8px 0 6px; }
-.bp-faces span { color: var(--muted); }
-.bp-faces .pm { display: inline-flex; gap: 2px; }
-.bp-faces button { width: 24px; height: 22px; border: 1px solid var(--line-strong); background: #fff; border-radius: 4px; cursor: pointer; font-weight: 600; padding: 0; }
-.bp-faces button:hover { border-color: var(--accent); background: var(--accent-soft); }
-.bp-step select { font-size: 12px; }
 .box-panel p { margin: 6px 0 0; }
 body.drop-hint.drop-after::after { content: "Drop it on Newer model (top) or the After view to check the clashes against it, or anywhere else to open it as the clash report"; background: rgba(227, 238, 251, .3); place-items: start center; padding-top: 80px; font-size: 15px; pointer-events: none; }
 .multi-list.with-now li { grid-template-columns: 14px 64px 62px 118px minmax(0, 1fr); }
@@ -437,7 +431,7 @@ body.drop-hint.drop-after::after { content: "Drop it on Newer model (top) or the
 .rv-intro ul { padding-left: 18px; margin: 6px 0; }
 .rv-hint { position: absolute; left: 10px; top: 10px; background: rgba(38, 50, 63, .9); color: #fff; padding: 5px 12px; border-radius: 6px; font-size: 12px; z-index: 7; pointer-events: none; max-width: min(560px, calc(100% - 300px)); }
 .rv-hint[hidden] { display: none; }
-#rvViewer.drawing canvas, #rvViewer.picking canvas { cursor: crosshair; }
+#rvViewer.drawing canvas, .picking canvas { cursor: crosshair; }
 #rvViewer[data-tool=text] canvas { cursor: text; }
 #rvViewer[data-tool=erase] canvas { cursor: not-allowed; }
 .rl-text-edit { position: absolute; z-index: 8; min-width: 160px; font: 14px/1.2 system-ui, sans-serif; font-weight: 600; background: rgba(255, 255, 255, .85); border: 1px dashed currentColor; border-radius: 3px; padding: 2px 4px; resize: none; }
@@ -452,8 +446,13 @@ canvas.on-gizmo { cursor: grab; }
 .sec-row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
 .sec-row select { flex: 1; font-size: 12px; }
 .sec-row .seg .tool:first-child { border-radius: 5px 0 0 5px; }
-#rvBoxFaces .bp-slider { grid-template-columns: 66px 1fr 82px; }
-#rvBoxFaces .bp-slider output { white-space: nowrap; }
+.sec-around { align-items: flex-start; }
+.sec-around > span:first-child { padding-top: 4px; white-space: nowrap; }
+.sec-btns { display: flex; flex-wrap: wrap; gap: 3px; }
+.seg-name { cursor: default; color: var(--muted); background: rgba(240, 243, 247, .95); font-size: 11px; }
+.seg-name:hover { border-color: var(--line-strong); }
+.sec-hint { top: auto; bottom: 34px; max-width: calc(100% - 20px); }
+.sec-mini-row .small-tool { margin-left: 0; }
 
 /* full screen: the 3D view alone */
 body.full-view .topbar { display: none; }

@@ -72,6 +72,8 @@ export class ViewLoader {
   stop() {
     this.active = false;
     this.token++;
+    this.loading = false;
+    this.again = false;
     this.onBusy?.(false);
     // a view that shows every object holds a lot: a view that is not shown lets it go (it loads again when shown)
     if (this.viewer.pages) { this.viewer.clearModel(); this.viewer.render(); this.allKey = null; }
@@ -97,6 +99,16 @@ export class ViewLoader {
       if (scene) return scene;
     }
     throw new Error('The 3D view could not be loaded. Move the view a little to try again.');
+  }
+
+  /**
+   * The section is being dragged (a face of the box, a plane): with All objects, load what it uncovers as it
+   * moves, one request at a time (each page asks with the section as it is by then).
+   */
+  sectionMoved() {
+    if (!this.active || Number.isFinite(this.budget())) return;
+    if (this.loading) { this.again = true; return; }
+    this.load({ quick: false });
   }
 
   async load({ quick }) {
@@ -127,40 +139,45 @@ export class ViewLoader {
 
   /**
    * Detail: All objects. The view keeps what it has drawn; each load adds, a page at a time, the objects in view
-   * it does not draw yet. A change to what is shown (hidden, see-through, section, clash) starts again; a change
-   * of selection only redraws the selection over the model.
+   * it does not draw yet. A change to what is shown (hidden, see-through, clash) starts again; a change of
+   * selection only redraws the selection over the model. A change of section does not: what is drawn is cut in
+   * the view, so a box made bigger only adds what it now holds, and each page asks with the section as it is then.
    */
   async loadAll() {
     const token = ++this.token;
-    const extra = this.extra();
-    if (extra === null) { this.onBusy?.(false); return; }
+    const first = this.extra();
+    if (first === null) { this.onBusy?.(false); return; }
     const v = this.viewer;
-    const { selectNodes, ...rest } = extra;
-    const key = JSON.stringify(rest);
-    let fresh = false;
+    const keyOf = (extra) => { const { selectNodes, planes, boxMin, boxMax, ...rest } = extra; return JSON.stringify(rest); };
+    const key = keyOf(first);
     // start again for a new set of objects, or once the view holds as much as it may
     if (!v.pages || key !== this.allKey || v.pages.stored >= ALL_LIMIT) {
       v.startPages();
       this.allKey = key;
       this.selKey = null;
-      fresh = true;
     }
-    const base = { ...v.cameraRequest(), ...rest, channel: this.channel, all: true };
+    this.loading = true;
     this.onBusy?.(true);
     try {
       // the selection, drawn over the model in the selection colour
+      const selectNodes = first.selectNodes;
       const selKey = JSON.stringify(selectNodes || []);
       if (selKey !== this.selKey) {
         if (selectNodes?.length) {
-          const scene = await this.fetchScene({ ...base, selectNodes, selectedOnly: true, budget: DETAIL.highest }, token);
+          const { selectNodes: _, ...rest } = first;
+          const scene = await this.fetchScene({ ...v.cameraRequest(), ...rest, channel: this.channel, all: true, selectNodes, selectedOnly: true, budget: DETAIL.highest }, token);
           if (!scene) return;
           v.setOverlay(scene, this.cache);
         } else v.clearOverlay();
         this.selKey = selKey;
       }
       for (let page = 0; ; page++) {
+        // the section as it is now (it may be being dragged); anything else changed: a newer load starts again
+        const extra = this.extra();
+        if (extra === null || keyOf(extra) !== this.allKey) return;
+        const { selectNodes: _, ...rest } = extra;
         const budget = PAGES[Math.min(page, PAGES.length - 1)];
-        const scene = await this.fetchScene({ ...base, budget, skip: v.pages.skipBits() }, token);
+        const scene = await this.fetchScene({ ...v.cameraRequest(), ...rest, channel: this.channel, all: true, budget, skip: v.pages.skipBits() }, token);
         if (!scene) return;
         if (scene.objects.n) v.addPage(scene, this.cache);
         // the view keeps copies of what it draws: the cache may let these shapes go
@@ -174,7 +191,12 @@ export class ViewLoader {
     } catch (e) {
       if (token === this.token) this.onError?.(e);
     } finally {
-      if (token === this.token) this.onBusy?.(false);
+      if (token === this.token) {
+        this.loading = false;
+        this.onBusy?.(false);
+        // the section moved on while this was loading: what it uncovered since
+        if (this.again && this.active) { this.again = false; this.loadAll(); }
+      }
     }
   }
 }
