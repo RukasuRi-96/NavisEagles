@@ -4,6 +4,27 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.13.0
+
+### Smoother moving, no more flashing
+- Turning or flying around a busy model no longer makes objects vanish and come back. The program used to read a short pause of the mouse as a slow graphics card and leave objects out. It now times the real drawing: on most PCs everything stays drawn while you move.
+- On a slower graphics card, a high-resolution screen is first drawn a little softer while moving (sharp again when you stop). After that only the smallest objects are left out, never the largest ones.
+- Clicking without moving the view (to select an object, for example) no longer reloads the view. With *All objects*, selecting an object only redraws the selection.
+- A view that already shows the model is no longer covered while more loads: a small spinner at the top appears only when loading takes a moment.
+
+### View cube
+- A view cube now sits inside the compass, as in Navisworks and Revit. Click a face (TOP, BOTTOM, FRONT, BACK, LEFT, RIGHT) to look from that side, or an edge or corner to look from between them. FRONT is the south side. From the top or bottom, north is up on the screen. Ctrl + Z goes back.
+
+### Ctrl to go down while flying
+- Ctrl now goes down every time while flying, whichever you press first, Ctrl or W, A, S, D. It also works in Select mode together with a movement key; Ctrl alone there still adds to the selection when you click. Q and E still go down and up too.
+
+### Measure, made clearer
+- Two plain choices: **Distance** (between two points) and **Gap** (between two surfaces), with numbered steps that show which click comes next.
+- A distance shows how much of it is level and how much up or down. Both are drawn in the view as dashed blue and green lines.
+- A gap marks the first surface with an orange square. When both clicks are on the same surface, it says so instead of just showing 0 mm.
+- A new measurement replaces the last one, unless *Keep earlier ones* is ticked. Lengths show in mm up to 10 m.
+- Fixed: at *Normal*, *High* and *Highest*, a gap measured on objects used many times (drawn as copies of one shape) could be wrong.
+
 ## 0.12.0
 
 ### Undo anything

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { UndoStack } from './undo.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-import { MOTION_STEPS, buildBatches, shapeBox } from './stream.js';
+import { MOTION_STEPS, MOTION_FLOOR, buildBatches, shapeBox } from './stream.js';
 import { PageModel } from './pages.js';
 
 // Colours are lit as Navisworks lights them: straight on the colour values, with no conversion to linear light
@@ -103,6 +103,36 @@ const Z = new THREE.Vector3(0, 0, 1);
 // Navisworks draws an orthographic view without cutting at the camera: things behind the saved
 // camera position show too. The camera is placed this far back along its direction instead.
 const ORTHO_BACK = 3000;
+// the compass ring's radius, and the view cube's faces: the side each shows (n), and the face's right (u) and up (v)
+const RING = 44;
+const CUBE_FACES = [
+  { name: 'TOP', n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+  { name: 'BOTTOM', n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] },
+  { name: 'FRONT', n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1] },
+  { name: 'BACK', n: [0, 1, 0], u: [-1, 0, 0], v: [0, 0, 1] },
+  { name: 'RIGHT', n: [1, 0, 0], u: [0, 1, 0], v: [0, 0, 1] },
+  { name: 'LEFT', n: [-1, 0, 0], u: [0, -1, 0], v: [0, 0, 1] },
+];
+const CUBE_SIZE = 40;
+const SIDE_NAMES = [['Left (west)', '', 'Right (east)'], ['Front (south)', '', 'Back (north)'], ['Bottom', '', 'Top']];
+
+/**
+ * One face of the view cube: nine places to click, the middle for the face itself, the sides for an edge, the
+ * corners for a corner (as in Navisworks' and Revit's view cubes).
+ */
+function cubeFace({ name, n, u, v }) {
+  const h = CUBE_SIZE / 2;
+  const m = [...u, 0, ...v.map((x) => -x), 0, ...n, 0, ...n.map((x) => x * h), 1].join(',');
+  let cells = '';
+  for (const b of [1, 0, -1]) {
+    for (const a of [-1, 0, 1]) {
+      const d = [0, 1, 2].map((i) => n[i] + a * u[i] + b * v[i]);
+      const title = [2, 1, 0].map((i) => SIDE_NAMES[i][d[i] + 1]).filter(Boolean).join(' · ');
+      cells += `<i data-look="${d.join(',')}" title="View from: ${title}"></i>`;
+    }
+  }
+  return `<div class="vc-face" style="transform:matrix3d(${m})">${cells}<span>${name}</span></div>`;
+}
 const MAX_TILT = Math.asin(0.9995);   // how close to straight up or down turning goes
 const ZOOM_STEP = 0.8;        // one wheel notch: this much of the way to what is under the mouse is left
 const MIN_ZOOM_STEP = 0.05;   // metres: zooming keeps going (through a surface) however close it is
@@ -158,7 +188,8 @@ export class Viewer3D {
     this.canvas = canvas;
     this.interactive = interactive;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: !interactive });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setClearColor(0xeef1f5, 0);
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.localClippingEnabled = true;
@@ -217,6 +248,8 @@ export class Viewer3D {
       // before their own listener, which reads the button's action as the drag starts
       canvas.addEventListener('pointerdown', (e) => {
         this.controls.mouseButtons.MIDDLE = e.button === 1 && e.shiftKey ? null : THREE.MOUSE.PAN;
+        // while flying, Ctrl is held to go down: a drag still steers (see bindTurning) and does not pan
+        this.controls.mouseButtons.LEFT = e.button === 0 && e.ctrlKey && this.movingByKeys() ? null : THREE.MOUSE.ROTATE;
       }, { capture: true });
       this.controls.addEventListener('change', () => {
         if (!this.applying) this.moving();
@@ -362,7 +395,7 @@ export class Viewer3D {
     }
     this.streamed = { scene, cache, shift, batches: this.model.children.slice() };
     this.drawnStep = -1;
-    if (this.motionStep === undefined) { this.motionStep = 3; this.fastFrames = 0; }
+    if (this.motionStep === undefined) this.motionStep = MOTION_STEPS.length - 1;
     this.info = scene.info;
     this.render();
   }
@@ -375,7 +408,7 @@ export class Viewer3D {
     this.clearModel();
     this.pages = new PageModel(this);
     this.drawnStep = -1;
-    if (this.motionStep === undefined) { this.motionStep = 3; this.fastFrames = 0; }
+    if (this.motionStep === undefined) this.motionStep = MOTION_STEPS.length - 1;
   }
 
   /** Add a page of objects (an "NWS3" answer that left out what is drawn already) to the model of startPages. */
@@ -996,8 +1029,6 @@ export class Viewer3D {
       ? this.pages.hit(ray.ray, (p) => this.clip.every((pl) => pl.distanceToPoint(p) >= -1e-4))
       : ray.intersectObjects(this.model.children, false).find(kept);
     if (!hit?.face) return null;
-    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-    if (n.dot(ray.ray.direction) > 0) n.negate();
     let tri = hit.tri;
     if (!tri && hit.face.a != null) {
       const pos = hit.object.geometry.attributes.position;
@@ -1009,6 +1040,11 @@ export class Viewer3D {
       }
       tri = [hit.face.a, hit.face.b, hit.face.c].map((i) => new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(m));
     }
+    // the surface's direction from its corners as placed (a copy of a shape may be turned), else from the face
+    let n = tri ? tri[1].clone().sub(tri[0]).cross(tri[2].clone().sub(tri[0])) : null;
+    if (!n || n.lengthSq() < 1e-20) n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    n.normalize();
+    if (n.dot(ray.ray.direction) > 0) n.negate();
     return { point: this.world(hit.point), normal: [n.x, n.y, n.z], corners: tri ? tri.map((v) => this.world(v)) : null };
   }
 
@@ -1154,20 +1190,25 @@ export class Viewer3D {
     if (!host) return;
     const el = document.createElement('div');
     el.className = 'compass';
-    el.title = 'Compass: north is the model\'s +Y (Navisworks\' usual north). Click a letter to face that way.';
-    el.innerHTML = `<svg viewBox="-42 -42 84 84" width="84" height="84" aria-hidden="true">
-      <ellipse class="c-ring" cx="0" cy="0" rx="26" ry="26"/>
+    // the ring and the north arrow behind the cube, the letters in front of it (always there to click)
+    el.innerHTML = `<svg class="c-back" viewBox="-55 -55 110 110" width="110" height="110" aria-hidden="true">
+      <ellipse class="c-ring" cx="0" cy="0" rx="${RING}" ry="${RING}"/>
       <path class="c-north" d=""/>
-      ${['N', 'E', 'S', 'W'].map((t) => `<g class="c-dir" data-dir="${t}"><circle r="8.5"/><text text-anchor="middle" dominant-baseline="central">${t}</text></g>`).join('')}
+    </svg>
+    <div class="vcube">${CUBE_FACES.map((f) => cubeFace(f)).join('')}</div>
+    <svg class="c-front" viewBox="-55 -55 110 110" width="110" height="110">
+      ${['N', 'E', 'S', 'W'].map((t) => `<g class="c-dir" data-dir="${t}"><title>Face ${{ N: 'north', E: 'east', S: 'south', W: 'west' }[t]}</title><circle r="8.5"/><text text-anchor="middle" dominant-baseline="central">${t}</text></g>`).join('')}
     </svg>`;
     el.addEventListener('pointerdown', (e) => e.stopPropagation());
     el.addEventListener('click', (e) => {
       const g = e.target.closest?.('[data-dir]');
-      if (g) this.face({ N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir]);
+      if (g) { this.face({ N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir]); return; }
+      const c = e.target.closest?.('[data-look]');
+      if (c) this.orient(c.dataset.look.split(',').map(Number));
     });
     host.appendChild(el);
     this.compass = {
-      el, ring: el.querySelector('.c-ring'), north: el.querySelector('.c-north'),
+      el, ring: el.querySelector('.c-ring'), north: el.querySelector('.c-north'), cube: el.querySelector('.vcube'),
       dirs: [...el.querySelectorAll('.c-dir')].map((g) => ({ g, w: { N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir] })),
       key: '',
     };
@@ -1185,22 +1226,28 @@ export class Viewer3D {
       fx = d.x; fy = d.y; l = Math.hypot(fx, fy) || 1;
     }
     const d = cam.getWorldDirection(new THREE.Vector3());
-    return { f: [fx / l, fy / l], flat: Math.max(0.5, Math.min(1, Math.abs(d.z))) };
+    // below: looking up, so the ground is seen from under it and what is ahead is drawn lower, not higher
+    return { f: [fx / l, fy / l], flat: Math.max(0.6, Math.min(1, Math.abs(d.z))), below: d.z > 1e-6 };
   }
 
   updateCompass() {
     const c = this.compass;
     if (!c || !this.camera) return;
-    const { f, flat } = this.heading();
-    const key = `${f[0].toFixed(3)},${f[1].toFixed(3)},${flat.toFixed(3)}`;
+    const { f, flat, below } = this.heading();
+    const q = this.camera.quaternion;
+    const key = `${q.x.toFixed(4)},${q.y.toFixed(4)},${q.z.toFixed(4)},${q.w.toFixed(4)}`;
     if (key === c.key) return;
     c.key = key;
-    const R = 26;
+    // the cube turns as the model does: a model direction w is drawn at (right·w, -up·w), nearer for towards·w
+    const R3 = new THREE.Vector3(1, 0, 0).applyQuaternion(q), U3 = new THREE.Vector3(0, 1, 0).applyQuaternion(q), B3 = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    const n = (x) => x.toFixed(4);
+    c.cube.style.transform = `matrix3d(${n(R3.x)},${n(-U3.x)},${n(B3.x)},0,${n(R3.y)},${n(-U3.y)},${n(B3.y)},0,${n(R3.z)},${n(-U3.z)},${n(B3.z)},0,0,0,0,1)`;
+    const R = RING;
     const at = (w) => {
       // across: along the screen's right (f turned back a quarter); up: along f
       const x = w[0] * f[1] - w[1] * f[0];
       const y = w[0] * f[0] + w[1] * f[1];
-      return [R * x, -R * y * flat];
+      return [R * x, -R * y * flat * (below ? -1 : 1)];
     };
     c.ring.setAttribute('ry', String(R * flat));
     for (const d of c.dirs) {
@@ -1231,6 +1278,42 @@ export class Viewer3D {
       const eased = t < 1 ? 1 - (1 - t) * (1 - t) : 1;
       this.turn(yaw * (eased - done), 0);
       done = eased;
+      this.emit('moved');
+      if (t < 1) requestAnimationFrame(tick);
+      else { clearTimeout(this.idleTimer); this.emit('idle'); }
+    };
+    tick();
+  }
+
+  /**
+   * Look at the model from side d ([x, y, z]: a face, edge or corner of the view cube; +z top, -y front, the
+   * south), turning about the point the view turns about, in a quarter of a second. From the top or the bottom,
+   * north is up on the screen.
+   */
+  orient(d) {
+    if (!this.controls || this.going) return;
+    const to = new THREE.Vector3(-d[0], -d[1], -d[2]).normalize();
+    // straight up or down: lean a hair towards north, so the screen's up is north (see setCamera)
+    if (Math.abs(to.z) > 0.9999) to.addScaledVector(new THREE.Vector3(0, 1, 0), -1e-3 * Math.sign(to.z)).normalize();
+    const cam = this.camera;
+    const from = cam.getWorldDirection(new THREE.Vector3());
+    if (from.angleTo(to) < 1e-3) return;
+    this.noteStart();
+    const q = new THREE.Quaternion().setFromUnitVectors(from, to);
+    const pivot = (this.pivot || this.controls.target).clone();
+    const p0 = cam.position.clone().sub(pivot), t0 = this.controls.target.clone().sub(pivot);
+    const id = new THREE.Quaternion(), qt = new THREE.Quaternion();
+    const start = performance.now(), TIME = 300;
+    clearTimeout(this.idleTimer);
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - start) / TIME);
+      const eased = t < 1 ? 1 - (1 - t) * (1 - t) : 1;
+      qt.slerpQuaternions(id, q, eased);
+      this.controls.target.copy(t0).applyQuaternion(qt).add(pivot);
+      if (cam === this.ortho) cam.position.copy(this.controls.target).addScaledVector(from.clone().applyQuaternion(qt), -ORTHO_BACK);
+      else cam.position.copy(p0).applyQuaternion(qt).add(pivot);
+      this.controls.update();
+      this.render();
       this.emit('moved');
       if (t < 1) requestAnimationFrame(tick);
       else { clearTimeout(this.idleTimer); this.emit('idle'); }
@@ -1392,7 +1475,7 @@ export class Viewer3D {
       pointers.add(e.pointerId);
       this.pointerDown = true;
       if (pointers.size > 1) { drag = null; return; }   // two fingers: the controls zoom and pan
-      const turning = (e.button === 0 && !(e.shiftKey || e.ctrlKey || e.metaKey)) || (e.button === 1 && e.shiftKey);
+      const turning = (e.button === 0 && !(e.shiftKey || (e.ctrlKey && !this.movingByKeys()) || e.metaKey)) || (e.button === 1 && e.shiftKey);
       drag = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, turning, button: e.button };
     });
     canvas.addEventListener('pointermove', (e) => {
@@ -1572,9 +1655,14 @@ export class Viewer3D {
       if (e.ctrlKey && !FLY_KEYS[e.code]) { dropCtrl(); return; }   // Ctrl+Z, Ctrl+O …: a shortcut, not going down
       if (!FLY_KEYS[e.code]) return;
       if (e.ctrlKey) {
-        // Ctrl as a shortcut (Ctrl+S, Ctrl+A …) unless it was already held to go down while flying
-        if (!(flying && this.ctrlDown())) { dropCtrl(); return; }
+        // Ctrl with a flying key goes down, whichever was pressed first. Only Ctrl+S (save) and Ctrl+A (all
+        // clashes) are shortcuts as well: they stay shortcuts unless the view is already flying, or Ctrl was
+        // already held to go down
+        const shortcut = (e.code === 'KeyS' || e.code === 'KeyA') && !this.movingByKeys() && !(flying && this.ctrlDown());
+        if (shortcut) { dropCtrl(); return; }
         e.stopPropagation();
+        // Ctrl pressed before flying began was not kept: it counts now, at once
+        if (!keys.has('ControlLeft') && !keys.has('ControlRight')) { keys.add('ControlLeft'); this.ctrlAt = 0; }
       }
       e.preventDefault();
       this.fast = e.shiftKey;
@@ -1587,12 +1675,23 @@ export class Viewer3D {
   }
 
   /**
-   * Ctrl is held to go down: for a moment first, so that Ctrl pressed for a shortcut (Ctrl+S, Ctrl+Z …) does
-   * not move the view.
+   * Ctrl is held to go down. With another flying key held, at once. Alone, after a moment, so that Ctrl pressed
+   * for a shortcut (Ctrl+S, Ctrl+Z …) does not move the view; and not while a mouse button is down or in Select
+   * mode, where Ctrl + click picks more objects.
    */
   ctrlDown() {
     const k = this.flyKeys;
-    return !!k && (k.has('ControlLeft') || k.has('ControlRight')) && performance.now() - (this.ctrlAt || 0) > 180;
+    if (!k || !(k.has('ControlLeft') || k.has('ControlRight'))) return false;
+    for (const code of k) if (code !== 'ControlLeft' && code !== 'ControlRight') return true;
+    return !this.pointerDown && !this.selectMode && performance.now() - (this.ctrlAt || 0) > 180;
+  }
+
+  /** A flying key other than Ctrl is held: the view is flying now (Ctrl alone may yet be a shortcut). */
+  movingByKeys() {
+    const k = this.flyKeys;
+    if (!this.flight || !k) return false;
+    for (const code of k) if (code !== 'ControlLeft' && code !== 'ControlRight') return true;
+    return false;
   }
 
   /** The canvas is on screen (the clash view and the Viewpoints view each have one). */
@@ -1634,8 +1733,8 @@ export class Viewer3D {
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion);
       // up and down: in a plan or elevation, up and down the screen
       const vertical = c === this.ortho ? new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion) : Z;
-      // Space up, Ctrl down (not while a mouse button is held: Ctrl then changes the drag, or a click selects)
-      const ctrl = !this.pointerDown && !this.selectMode && this.ctrlDown() ? 1 : 0;
+      // Space up, Ctrl down
+      const ctrl = this.ctrlDown() ? 1 : 0;
       const move = new THREE.Vector3()
         .addScaledVector(right, k('KeyD') - k('KeyA'))
         .addScaledVector(vertical, Math.max(-1, Math.min(1, k('KeyE') + k('Space') - k('KeyQ') - ctrl)));
@@ -1955,9 +2054,10 @@ export class Viewer3D {
     // what is under the mouse and where points are on screen follow the camera at once, before the frame is drawn
     if (this.camera === this.ortho) this.fitDepth();
     this.camera.updateMatrixWorld();
-    if (this.frameQueued) return;
+    // while the view moves, every frame is drawn anyway (see moving)
+    if (this.frameQueued || this.motionLoop) return;
     this.frameQueued = true;
-    requestAnimationFrame(() => { this.frameQueued = false; this.renderNow(); });
+    requestAnimationFrame(() => { this.frameQueued = false; if (!this.motionLoop) this.renderNow(); });
   }
 
   renderNow() {
@@ -1966,34 +2066,90 @@ export class Viewer3D {
     if (this.boxHandles) this.placeBoxHandles();
     this.applyMotionDetail();
     this.renderer.render(this.scene, this.camera);
+    // what a full frame holds, to judge how much of it the next move can draw
+    if (!this.motionLoop) this.restTriangles = this.renderer.info.render.triangles;
     this.emit('render');
   }
 
   /**
-   * The camera is moving: for a short while, draw only the largest objects, as many as the graphics card draws
-   * smoothly (as Navisworks does), then everything again once it stops.
+   * The camera is moving. Until it stops, every frame is drawn, so that how long a frame really takes is known
+   * (a mouse held still for a moment is not a slow frame). Only when frames come slower than 20 a second for a
+   * while are the smallest objects left out while moving (as Navisworks does), never the largest half million
+   * triangles; once the camera stops, everything is drawn again.
    */
   moving() {
-    const now = performance.now();
-    this.motionUntil = now + 220;
-    clearTimeout(this.motionTimer);
-    this.motionTimer = setTimeout(() => { this.motionUntil = 0; this.lastFrame = 0; this.render(); }, 240);
+    this.motionUntil = performance.now() + 250;
+    if (this.motionLoop) return;
+    this.motionLoop = true;
+    this.lastFrame = 0;
+    this.slowFrames = 0;
+    this.fastFrames = 0;
+    this.motionStep = this.startStep();
+    // a screen that was too slow at its full resolution last time moves at one pixel per point from the start
+    if (this.lowRes && this.renderer.getPixelRatio() !== 1) this.renderer.setPixelRatio(1);
+    const tick = (t) => {
+      if (performance.now() >= this.motionUntil || this.disposed) {
+        this.motionLoop = false;
+        if (this.disposed) return;
+        // sharp again once still
+        if (this.renderer.getPixelRatio() !== this.pixelRatio) this.renderer.setPixelRatio(this.pixelRatio);
+        this.renderNow();
+        return;
+      }
+      if (this.lastFrame) this.judgeFrame(t - this.lastFrame);
+      this.lastFrame = t;
+      this.renderNow();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  /**
+   * The detail to start a move at: everything, unless frames of earlier moves show that what this view holds
+   * takes longer than 1/30 s to draw; then as many of the largest objects as fit in that time.
+   */
+  startStep() {
+    const top = MOTION_STEPS.length - 1;
+    const per = this.msPerMTri, total = this.restTriangles || 0;
+    if (!per || !total) return top;
+    for (let st = top; st > MOTION_FLOOR; st--) if (per * Math.min(total, MOTION_STEPS[st]) / 1e6 <= 33) return st;
+    return MOTION_FLOOR;
+  }
+
+  /**
+   * One frame of a move took dt ms. It also teaches how long a million triangles take to draw on this computer
+   * (see startStep). After three slow frames running (under 20 a second), a screen with more than
+   * one pixel per point is first drawn at one while moving (a little soft, sharp again once still); after that,
+   * the smallest objects are left out. After twenty quick frames (over 40 a second), more again.
+   */
+  judgeFrame(dt) {
+    const top = MOTION_STEPS.length - 1;
+    if (this.motionStep === undefined) this.motionStep = top;
+    const r = this.renderer;
+    const tris = r.info.render.triangles;
+    if (tris > 2e5 && dt < 1000) {
+      const per = dt / (tris / 1e6);
+      this.msPerMTri = this.msPerMTri ? 0.85 * this.msPerMTri + 0.15 * per : per;
+    }
+    if (dt > 50) {
+      this.fastFrames = 0;
+      if (++this.slowFrames < 3) return;
+      this.slowFrames = 0;
+      if (r.getPixelRatio() > 1) { r.setPixelRatio(1); this.lowRes = true; }
+      else if (this.motionStep > MOTION_FLOOR) this.motionStep--;
+    } else {
+      this.slowFrames = 0;
+      if (dt >= 25 || ++this.fastFrames < 20) return;
+      this.fastFrames = 0;
+      if (this.motionStep < top) this.motionStep++;
+      else if (this.lowRes) this.lowRes = false;
+    }
   }
 
   applyMotionDetail() {
     if (!this.streamed && !this.pages) return;
-    const now = performance.now();
-    const moving = now < (this.motionUntil || 0);
-    if (moving) {
-      // adapt the detail to how fast frames come: slower than ~22 a second draws less, faster than ~45 draws more
-      if (this.lastFrame) {
-        const dt = now - this.lastFrame;
-        if (dt > 45 && this.motionStep > 0) { this.motionStep--; this.fastFrames = 0; }
-        else if (dt < 22 && ++this.fastFrames >= 4 && this.motionStep < MOTION_STEPS.length - 1) { this.motionStep++; this.fastFrames = 0; }
-      }
-      this.lastFrame = now;
-    }
-    const step = moving ? this.motionStep : MOTION_STEPS.length - 1;
+    const top = MOTION_STEPS.length - 1;
+    const step = this.motionLoop ? Math.max(MOTION_FLOOR, Math.min(top, this.motionStep ?? top)) : top;
     if (step === this.drawnStep) return;
     this.drawnStep = step;
     for (const m of this.model.children) {
@@ -2016,6 +2172,8 @@ export class Viewer3D {
 
   dispose() {
     live.delete(this);
+    this.disposed = true;
+    this.motionUntil = 0;
     this.clear();
     this.controls?.dispose();
     this.renderer.dispose();

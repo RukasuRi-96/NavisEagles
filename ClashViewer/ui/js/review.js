@@ -4,7 +4,7 @@
 import * as api from './api.js';
 import { Viewer3D } from './viewer3d.js';
 import { SectionTool } from './section.js';
-import { ViewLoader, showSceneStatus, DETAIL, detailLevel, setDetailLevel } from './loader.js';
+import { ViewLoader, showSceneStatus, DETAIL, detailLevel, setDetailLevel, showBusy } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { RedlinePad } from './redline.js';
 import { SelectionTree } from './seltree.js';
@@ -196,7 +196,7 @@ export class ReviewScreen {
         showSceneStatus($('rvStatus'), scene.info);
         if (full && !this.pivotSet && scene.info.focus > 0 && !this.current?.camera?.focal) { v.setPivotDistance(scene.info.focus); this.pivotSet = true; }
       };
-      l.onBusy = (b) => { if (l === this.loader) $('rvBusy').hidden = !b; };
+      l.onBusy = (b) => { if (l === this.loader) showBusy($('rvBusy'), l.viewer, b); };
     }
     this.beforeLoader.onError = (e) => this.toast(e.message, 5000);
     this.afterLoader.onError = (e) => {

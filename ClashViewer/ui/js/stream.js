@@ -7,6 +7,8 @@
 
 /** Triangles drawn while moving, for each detail step (the last draws everything). */
 export const MOTION_STEPS = [120000, 250000, 500000, 1000000, 2000000, 4000000, Infinity];
+/** While moving, never fewer than this step's triangles (the largest half million): less looks like flashing. */
+export const MOTION_FLOOR = 2;
 
 const caches = new Map();
 

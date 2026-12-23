@@ -2,7 +2,7 @@
 // newer models (once added at the top) from the same viewpoint, side by side.
 import * as api from './api.js';
 import { Viewer3D, linkViews, sameOrigin } from './viewer3d.js';
-import { ViewLoader, showSceneStatus } from './loader.js';
+import { ViewLoader, showSceneStatus, showBusy } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { SectionTool, planesSection } from './section.js';
 import { UndoStack } from './undo.js';
@@ -131,7 +131,7 @@ export class ViewsScreen {
         showSceneStatus($('viewStatus'), scene.info);
         if (full && !this.pivotSet && scene.info.focus > 0) { this.viewer.setPivotDistance(scene.info.focus); this.pivotSet = true; }
       };
-      this.loader.onBusy = (b) => { $('viewBusy').hidden = !b; };
+      this.loader.onBusy = (b) => showBusy($('viewBusy'), this.viewer, b);
       this.loader.onError = (e) => this.toast(e.message, 5000);
       this.viewer.on('moved', () => this.noteMoved());
       this.viewer.on('resize', () => {
@@ -245,7 +245,7 @@ export class ViewsScreen {
       showSceneStatus($('viewAfterStatus'), scene.info);
       $('viewAfterMsg').hidden = true;
     };
-    this.afterLoader.onBusy = (b) => { $('viewAfterBusy').hidden = !b; };
+    this.afterLoader.onBusy = (b) => showBusy($('viewAfterBusy'), this.afterViewer, b);
     this.afterLoader.onError = (e) => {
       // the newer file was changed or closed a moment ago: catch up, and it shows again once ready
       if (e.status === 409 && !/geometry|3D/.test(e.message)) { this.compare.conflict(); return; }

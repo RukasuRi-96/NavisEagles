@@ -1,7 +1,7 @@
 import * as api from './api.js';
 import { Viewer3D, parseScene, clashCameras, setFileBackground, linkViews, sameOrigin, boxExtent } from './viewer3d.js';
 import { SectionTool } from './section.js';
-import { ViewLoader, showSceneStatus, bindDetailSelect, detailLevel, DETAIL } from './loader.js';
+import { ViewLoader, showSceneStatus, bindDetailSelect, detailLevel, DETAIL, showBusy } from './loader.js';
 import { ViewsScreen } from './views.js';
 import { ReviewScreen } from './review.js';
 import { UpdateDialog } from './update.js';
@@ -879,7 +879,7 @@ function initViewer() {
     showSceneStatus($('viewerStatus'), scene.info, n);
     if (full && !state.pivotSet && !state.current?.viewpoint && scene.info.focus > 0) { viewer.setPivotDistance(scene.info.focus); state.pivotSet = true; }
   };
-  navLoader.onBusy = (b) => { $('viewerBusy').hidden = !b; };
+  navLoader.onBusy = (b) => showBusy($('viewerBusy'), navLoader.viewer, b);
   navLoader.onError = (e) => { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; };
   applyViewOptions();
   const compareHooks = {
@@ -1081,7 +1081,7 @@ async function showClashScene() {
   $('viewerMsg').hidden = true;
   if (!state.doc.hasGeometry) { noGeometry(); return; }
   const token = ++showClashScene.token;
-  $('viewerBusy').hidden = false;
+  showBusy($('viewerBusy'), viewer, true);
   try {
     // as much of what is around as the Detail setting loads in the other views
     const level = detailLevel();
@@ -1109,7 +1109,7 @@ async function showClashScene() {
   } catch (e) {
     if (token === showClashScene.token) { $('viewerMsg').textContent = e.message; $('viewerMsg').hidden = false; }
   } finally {
-    if (token === showClashScene.token) $('viewerBusy').hidden = true;
+    if (token === showClashScene.token) showBusy($('viewerBusy'), viewer, false);
   }
 }
 showClashScene.token = 0;
@@ -1568,7 +1568,7 @@ function ensureAfterViewer() {
       $('afterMsg').hidden = false;
     }
   };
-  afterLoader.onBusy = (b) => { $('afterBusy').hidden = !b; };
+  afterLoader.onBusy = (b) => showBusy($('afterBusy'), afterLoader.viewer, b);
   afterLoader.onError = (e) => {
     // the newer file was changed or closed a moment ago: catch up with the comparison, which shows it again once ready
     if (e.status === 409 && !/geometry|3D/.test(e.message)) { pollCompare(); return; }

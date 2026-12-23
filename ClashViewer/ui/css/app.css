@@ -451,7 +451,7 @@ canvas.on-gizmo { cursor: grab; }
 .sec-btns { display: flex; flex-wrap: wrap; gap: 3px; }
 .seg-name { cursor: default; color: var(--muted); background: rgba(240, 243, 247, .95); font-size: 11px; }
 .seg-name:hover { border-color: var(--line-strong); }
-.sec-hint { top: auto; bottom: 34px; max-width: calc(100% - 20px); }
+.sec-hint { top: auto; bottom: 34px; max-width: calc(100% - 140px); }   /* clear of the view cube */
 .sec-mini-row .small-tool { margin-left: 0; }
 
 /* full screen: the 3D view alone */
@@ -524,7 +524,7 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .props-from.gone { background: #fff3e0; color: #8a4b00; }
 
 /* ---------- 0.12: compass, right-click menus, measuring, appended files ---------- */
-.compass { position: absolute; right: 8px; bottom: 28px; z-index: 3; width: 84px; height: 84px; user-select: none; }
+.compass { position: absolute; right: 4px; bottom: 24px; z-index: 3; width: 110px; height: 110px; user-select: none; pointer-events: none; }
 .compass svg { overflow: visible; display: block; }
 .compass .c-ring { fill: rgba(255, 255, 255, .35); stroke: rgba(40, 55, 70, .55); stroke-width: 1.5; }
 .compass .c-north { fill: #d23c3c; opacity: .85; }
@@ -535,6 +535,15 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .compass .c-dir { cursor: pointer; }
 .compass .c-dir:hover circle { stroke: var(--accent); stroke-width: 2; }
 .viewers.compare .viewer:not(.after) .compass { bottom: 56px; }
+/* 0.13: the view cube in the middle of the compass ring (CSS 3D: no second drawing of the model) */
+.compass svg { position: absolute; inset: 0; }
+.compass .c-dir, .vc-face i { pointer-events: auto; }
+.vcube { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
+.vc-face { position: absolute; left: -20px; top: -20px; width: 40px; height: 40px; box-sizing: border-box; display: grid; grid-template: 23% 54% 23% / 23% 54% 23%;
+  backface-visibility: hidden; background: rgba(244, 247, 250, .94); border: 1px solid rgba(60, 75, 90, .6); }
+.vc-face i { display: block; cursor: pointer; }
+.vc-face i:hover { background: rgba(43, 108, 176, .45); }
+.vc-face span { position: absolute; inset: 0; display: grid; place-items: center; font: 700 7px/1 system-ui, sans-serif; letter-spacing: .02em; color: #34404d; pointer-events: none; }
 
 .ctx-menu { position: fixed; z-index: 1000; min-width: 200px; max-width: 320px; background: #fff; color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; box-shadow: 0 10px 28px rgba(20, 30, 45, .25); padding: 4px; font-size: 13px; }
 .ctx-menu .ctx-title { padding: 4px 10px 5px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); margin-bottom: 3px; }
@@ -592,8 +601,27 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .measure-panel .mp-head .seg { margin-left: auto; }
 .measure-panel .mp-big { font-size: 20px; font-weight: 700; color: #c75100; font-variant-numeric: tabular-nums; }
 .measure-panel .mp-axes { display: flex; gap: 10px; font-variant-numeric: tabular-nums; color: #405060; margin: 2px 0; }
-.measure-panel .mp-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; border-top: 1px solid var(--line); padding-top: 5px; }
-.measure-panel .mp-snap { display: flex; align-items: center; gap: 4px; }
+.measure-panel .mp-head .bp-close { margin-left: auto; }
+.measure-panel .mp-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; border-top: 1px solid var(--line); padding-top: 5px; }
+.measure-panel .mp-foot label { display: flex; align-items: center; gap: 4px; }
+.measure-panel .mp-foot button { margin-left: auto; }
+/* 0.13: two plain choices, numbered steps, and the result with its level and up-or-down parts */
+.mp-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+.mp-modes button { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 3px 8px; line-height: 1.25; border: 1px solid var(--line-strong); border-radius: 6px; background: #f7f9fb; cursor: pointer; text-align: left; }
+.mp-modes button small { color: var(--muted); font-size: 11px; }
+.mp-modes button[aria-pressed="true"] { border-color: var(--accent); background: #e8f1fb; box-shadow: inset 0 0 0 1px var(--accent); }
+.mp-steps { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 3px; }
+.mp-steps li { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.mp-steps li span { flex: none; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: #e6ebf0; color: #59687a; }
+.mp-steps li.now { color: var(--text, #1f2933); font-weight: 600; }
+.mp-steps li.now span { background: #ff6d00; color: #fff; }
+.mp-steps li.done span { background: #2e7d32; color: #fff; }
+.measure-panel .mp-what { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.measure-panel .mp-big .muted { font-size: 12px; font-weight: 400; }
+.mp-rows { display: grid; gap: 2px; margin: 3px 0; font-variant-numeric: tabular-nums; }
+.mp-rows div { display: flex; align-items: center; gap: 6px; }
+.mp-rows i { width: 14px; height: 0; border-top: 2px dashed; border-color: inherit; display: inline-block; }
+.mp-rows b { margin-left: auto; }
 .measure-labels { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
 .measure-label { position: absolute; left: 0; top: 0; background: #ff6d00; color: #fff; font: 600 11px system-ui, sans-serif; padding: 1px 6px; border-radius: 3px; white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); font-variant-numeric: tabular-nums; }
 .measure-label.live { background: rgba(255, 109, 0, .82); }
@@ -603,3 +631,7 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .viewer.measuring canvas { cursor: crosshair; }
 .rv-tree-head { white-space: nowrap; min-width: 0; }
 .rv-tree-head #rvTreeCount { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* a view that already shows the model is not covered while more loads: a small spinner, only once it takes a moment */
+.viewer-busy.quiet { background: none; place-items: start center; padding-top: 10px; }
+.viewer-busy.quiet .spinner { width: 18px; height: 18px; border-width: 2px; opacity: 0; animation: spin .8s linear infinite, busy-in .2s ease .4s forwards; }
+@keyframes busy-in { to { opacity: 1; } }

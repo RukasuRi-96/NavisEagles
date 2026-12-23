@@ -58,7 +58,8 @@ export class ViewLoader {
     this.onError = null;
     this.allKey = null;   // with All objects: what the pages drawn were asked for, apart from the camera
     this.selKey = null;
-    viewer.on('idle', () => { if (this.active) this.load({ quick: false }); });
+    this.shownKey = null;   // the camera and request of the last load that finished (see sameView)
+    viewer.on('idle', () => { if (this.active) this.load({ quick: false, idle: true }); });
     window.addEventListener('detailchange', () => { if (this.active) this.load({ quick: true }); });
     viewer.on('lost', () => {
       if (detailLevel() !== 'all') return;
@@ -74,13 +75,15 @@ export class ViewLoader {
     this.token++;
     this.loading = false;
     this.again = false;
+    this.shownKey = null;
+    this.pagesKey = null;
     this.onBusy?.(false);
     // a view that shows every object holds a lot: a view that is not shown lets it go (it loads again when shown)
     if (this.viewer.pages) { this.viewer.clearModel(); this.viewer.render(); this.allKey = null; }
   }
 
   /** Forget the shapes of this view's file (another file was opened in its place). */
-  reset() { this.cache.clear(); this.allKey = null; }
+  reset() { this.cache.clear(); this.allKey = null; this.shownKey = null; this.pagesKey = null; }
 
   /**
    * Ask for one answer. Returns the scene; undefined when a newer request replaced this one; throws when the
@@ -108,15 +111,29 @@ export class ViewLoader {
   sectionMoved() {
     if (!this.active || Number.isFinite(this.budget())) return;
     if (this.loading) { this.again = true; return; }
-    this.load({ quick: false });
+    this.load({ quick: true });
   }
 
-  async load({ quick }) {
-    if (!Number.isFinite(this.budget())) return this.loadAll();
+  /**
+   * The key of a view: the camera (to a tenth of a millimetre and a hundredth of a degree) and everything else
+   * asked for. A click that did not move the view, or a move back to where it was, asks for nothing new.
+   */
+  viewKey(extra) {
+    const c = this.viewer.cameraRequest();
+    const r = (a, d) => a.map((x) => x.toFixed(d)).join(',');
+    return `${r(c.position, 4)}|${r(c.direction, 4)}|${r(c.up, 4)}|${c.orthographic}|${c.fov.toFixed(4)}|${c.height.toFixed(4)}|${c.aspect.toFixed(3)}|${this.budget()}|${JSON.stringify(extra)}`;
+  }
+
+  /** Load the view. quick: a small answer first. idle: the view stopped moving (nothing to do if it did not move). */
+  async load({ quick, idle = false }) {
+    if (!Number.isFinite(this.budget())) return this.loadAll({ idle });
     this.allKey = null;
-    const token = ++this.token;
     const extra = this.extra();
-    if (extra === null) { this.onBusy?.(false); return; }   // nothing to show yet
+    if (extra === null) { this.token++; this.onBusy?.(false); return; }   // nothing to show yet
+    const key = this.viewKey(extra);
+    if (idle && key === this.shownKey) return;
+    const token = ++this.token;
+    this.shownKey = null;
     const base = { ...this.viewer.cameraRequest(), ...extra, channel: this.channel };
     this.onBusy?.(true);
     try {
@@ -130,6 +147,7 @@ export class ViewLoader {
         // done when everything in view fitted in the first pass
         if (scene.info.triangles < budget * 0.9) break;
       }
+      if (token === this.token) this.shownKey = key;
     } catch (e) {
       if (token === this.token) this.onError?.(e);
     } finally {
@@ -143,11 +161,16 @@ export class ViewLoader {
    * selection only redraws the selection over the model. A change of section does not: what is drawn is cut in
    * the view, so a box made bigger only adds what it now holds, and each page asks with the section as it is then.
    */
-  async loadAll() {
-    const token = ++this.token;
+  async loadAll({ idle = false } = {}) {
     const first = this.extra();
-    if (first === null) { this.onBusy?.(false); return; }
+    if (first === null) { this.token++; this.onBusy?.(false); return; }
     const v = this.viewer;
+    const viewKey = this.viewKey(first);
+    if (idle && viewKey === this.shownKey && v.pages && !this.loading) return;
+    // the view and what it asks for, apart from the selection (a new selection alone loads no more of the model)
+    const pagesKeyOf = (extra) => { const { selectNodes: _, ...rest } = extra; return this.viewKey(rest); };
+    const token = ++this.token;
+    this.shownKey = null;
     const keyOf = (extra) => { const { selectNodes, planes, boxMin, boxMax, ...rest } = extra; return JSON.stringify(rest); };
     const key = keyOf(first);
     // start again for a new set of objects, or once the view holds as much as it may
@@ -155,6 +178,7 @@ export class ViewLoader {
       v.startPages();
       this.allKey = key;
       this.selKey = null;
+      this.pagesKey = null;
     }
     this.loading = true;
     this.onBusy?.(true);
@@ -171,6 +195,10 @@ export class ViewLoader {
         } else v.clearOverlay();
         this.selKey = selKey;
       }
+      if (this.pagesKey && this.pagesKey === pagesKeyOf(first)) {
+        if (token === this.token) this.shownKey = viewKey;
+        return;
+      }
       for (let page = 0; ; page++) {
         // the section as it is now (it may be being dragged); anything else changed: a newer load starts again
         const extra = this.extra();
@@ -186,7 +214,10 @@ export class ViewLoader {
         const limited = full && v.pages.stored >= ALL_LIMIT;
         const all = { inView: scene.info.inView, drawn: scene.info.drawn + scene.info.shown, done: !full || limited, limited };
         this.onScene?.({ ...scene, info: { ...scene.info, all }, objects: { ...scene.objects, role: Uint8Array.from(v.pages.roles) } }, all.done);
-        if (all.done) break;
+        if (all.done) {
+          if (token === this.token && keyOf(extra) === keyOf(first)) { this.shownKey = this.viewKey(extra); this.pagesKey = pagesKeyOf(extra); }
+          break;
+        }
       }
     } catch (e) {
       if (token === this.token) this.onError?.(e);
@@ -199,6 +230,19 @@ export class ViewLoader {
       }
     }
   }
+}
+
+/**
+ * Show or hide a view's loading sign. A view that shows nothing yet is covered, with a spinner in the middle; a
+ * view that already shows the model is left as it is, with a small spinner at the top that appears only once
+ * loading takes a moment (a quick look for more objects after each move is then not seen at all).
+ */
+export function showBusy(el, viewer, on) {
+  if (!el) return;
+  if (!on) { el.hidden = true; return; }
+  const v = typeof viewer === 'function' ? viewer() : viewer;
+  el.classList.toggle('quiet', !!v?.model?.children.length);
+  el.hidden = false;
 }
 
 /** Short status text for a loaded scene. */

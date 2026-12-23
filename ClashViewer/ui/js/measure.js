@@ -1,7 +1,8 @@
-// Measuring in a 3D view, as Navisworks' Measure tools: the distance between two points (with how far apart they
-// are along X, Y and Z), or between two surfaces (square to the first one). Clicks snap to the corners and edges
-// of the surfaces under the mouse; a drag still turns the view, so you can look around between the two clicks.
-// Measurements stay until cleared, drawn over the model.
+// Measuring in a 3D view, as Navisworks' Measure tools: the distance between two points (with how much of it is
+// level and how much up or down, drawn as the two sides of a right angle), or the gap between two surfaces (square
+// to the first one). Clicks snap to the corners and edges of the surfaces under the mouse; a drag still turns the
+// view, so you can look around between the two clicks. One measurement is shown at a time, unless earlier ones
+// are kept; they stay, drawn over the model, until cleared.
 import * as THREE from 'three';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -10,14 +11,22 @@ const len = (a) => Math.hypot(a[0], a[1], a[2]);
 const SNAP_CORNER = 12;   // pixels
 const SNAP_EDGE = 7;
 const COLOR = 0xff6d00;
+const LEVEL = 0x1e88e5;   // the level part of a distance
+const RISE = 0x2e7d32;    // the up-or-down part
 
 const PANEL = `
 <div class="measure-panel" hidden>
   <div class="mp-head"><b>Measure</b>
-    <span class="seg"><button class="tool small-tool" data-mm="points" aria-pressed="true" title="The distance between two points (P)">Point to point</button><button class="tool small-tool" data-mm="surfaces" aria-pressed="false" title="The distance between two surfaces, square to the first one">Surface to surface</button></span>
-    <button class="bp-close" data-mr="close" title="Stop measuring (Esc); the measurements stay until cleared">×</button></div>
+    <button class="bp-close" data-mr="close" title="Stop measuring (Esc); what was measured stays until cleared">×</button></div>
+  <div class="mp-modes">
+    <button type="button" data-mm="points" aria-pressed="true" title="How far apart two points are"><b>Distance</b><small>between 2 points</small></button>
+    <button type="button" data-mm="surfaces" aria-pressed="false" title="How far apart two surfaces are, measured square to the first one (a clearance, a wall's thickness)"><b>Gap</b><small>between 2 surfaces</small></button>
+  </div>
+  <ol class="mp-steps" data-mr="steps"></ol>
   <div class="mp-result" data-mr="result"></div>
-  <div class="mp-foot"><label class="mp-snap"><input type="checkbox" data-mr="snap" checked> Snap to corners and edges</label>
+  <div class="mp-foot">
+    <label title="Clicks near a corner or an edge go to it exactly"><input type="checkbox" data-mr="snap" checked> Snap to corners</label>
+    <label title="Off: each new measurement takes the place of the last one"><input type="checkbox" data-mr="keep"> Keep earlier ones</label>
     <button class="tool small-tool" data-mr="clear" title="Take every measurement away">Clear</button></div>
 </div>`;
 
@@ -61,6 +70,8 @@ export class MeasureTool {
       else if (r === 'clear') this.clear();
     });
     this.panel.querySelector('[data-mr="snap"]').onchange = (e) => { this.snap = e.target.checked; };
+    this.keep = false;
+    this.panel.querySelector('[data-mr="keep"]').onchange = (e) => { this.keep = e.target.checked; if (!this.keep && this.list.length > 1) { this.list = this.list.slice(-1); this.drawAll(); this.render(); } };
     this.bound = new WeakSet();
   }
 
@@ -130,12 +141,17 @@ export class MeasureTool {
     this.tell();
   }
 
+  /** The two steps in the panel, the one to do now marked, and what to click at the bottom of the view. */
   tell() {
     if (!this.active) return;
-    const what = this.mode === 'points'
-      ? (this.first ? 'Click the second point.' : 'Click the first point.')
-      : (this.first ? 'Click the second surface.' : 'Click the first surface.');
-    this.hint?.(`${what} Drag to turn the view between clicks. Esc: stop measuring.`);
+    const again = this.list.length && !this.first ? ' of a new measurement' : '';
+    const steps = this.mode === 'points'
+      ? [`Click the first point${again}.`, 'Click the second point.']
+      : [`Click the first surface${again}.`, 'Click the surface across the gap from it.'];
+    const at = this.first ? 1 : 0;
+    this.panel.querySelector('[data-mr="steps"]').innerHTML = steps.map((t, i) =>
+      `<li class="${i < at ? 'done' : i === at ? 'now' : ''}"><span>${i < at ? '✓' : i + 1}</span>${t}</li>`).join('');
+    this.hint?.(`Drag to turn the view between clicks · Esc: ${this.first ? 'start again' : 'stop measuring'}`);
   }
 
   /** Esc: drop the first click, then stop. */
@@ -213,7 +229,12 @@ export class MeasureTool {
     const a = this.first;
     this.first = null;
     const m = this.make(a, p);
-    if (m) { this.list.push(m); if (this.list.length > 50) this.list.shift(); }
+    if (m) {
+      // one at a time, unless earlier ones are kept
+      if (!this.keep) this.list = [];
+      this.list.push(m);
+      if (this.list.length > 50) this.list.shift();
+    }
     this.drawAll();
     this.drawLive();
     this.render();
@@ -228,16 +249,26 @@ export class MeasureTool {
     const foot = [0, 1, 2].map((k) => b.point[k] - d * n[k]);
     const c = Math.min(1, Math.abs(dot(a.normal, b.normal)));
     const angle = Math.acos(c) * 180 / Math.PI;
-    return { mode: 'surfaces', a: foot, b: b.point, angle, distance: Math.abs(d) };
+    return { mode: 'surfaces', a: foot, b: b.point, angle, distance: Math.abs(d), normal: n.slice() };
   }
 
   // ---------- drawing ----------
 
   metres(units) { return units / (this.unit() || 1); }
 
-  fmt(units) {
+  /**
+   * A length in model units as builders write it: millimetres up to 10 m, metres beyond. ref: the length that
+   * chooses the unit (the whole distance, so that its parts are written in the same unit).
+   */
+  fmt(units, ref = units) {
     const m = this.metres(units);
-    return Math.abs(m) < 1 ? `${(m * 1000).toFixed(0)} mm` : `${m.toFixed(3)} m`;
+    return Math.abs(this.metres(ref)) < 10 ? `${Math.round(m * 1000).toLocaleString('en-US')} mm` : `${m.toFixed(3)} m`;
+  }
+
+  /** The level part of a distance and the up-or-down part, and the point where they meet (model coordinates). */
+  parts(m) {
+    const d = sub(m.b, m.a);
+    return { level: Math.hypot(d[0], d[1]), rise: Math.abs(d[2]), corner: [m.b[0], m.b[1], m.a[2]], d };
   }
 
   /** The measurements, as lines over the model (in the view's own coordinates, which change with the file shown). */
@@ -253,6 +284,7 @@ export class MeasureTool {
       ends.push(v.local(m.a), v.local(m.b));
     }
     v.measureGroup = this.lines(pts, ends);
+    for (const m of this.list) this.extras(v, m, v.measureGroup);
     v.measureOrigin = v.origin.slice();
     v.scene.add(v.measureGroup);
     v.render();
@@ -274,6 +306,8 @@ export class MeasureTool {
     }
     if (ends.length) {
       v.measureLive = this.lines(pts, ends, true);
+      if (this.first && this.hover) this.extras(v, this.make(this.first, this.hover), v.measureLive);
+      else if (this.first && this.mode === 'surfaces') this.surfaceMark(v, this.first.point, this.first.normal, v.measureLive);
       v.scene.add(v.measureLive);
     }
     this.render();
@@ -302,6 +336,42 @@ export class MeasureTool {
     return g;
   }
 
+  /**
+   * What explains a measurement: for a distance, its level and up-or-down parts as the two sides of a right angle
+   * (blue and green, as in the panel); for a gap, a square on the first surface.
+   */
+  extras(v, m, group) {
+    if (m.mode === 'surfaces') { this.surfaceMark(v, m.a, m.normal, group); return; }
+    const { level, rise, corner } = this.parts(m);
+    const total = Math.hypot(level, rise);
+    if (!total || level < 0.02 * total || rise < 0.02 * total) return;   // straight across or straight up: no triangle
+    const unit = this.unit() || 1;
+    const leg = (p, q, color) => {
+      const geo = new THREE.BufferGeometry().setFromPoints([v.local(p), v.local(q)]);
+      const line = new THREE.Line(geo, new THREE.LineDashedMaterial({ color, depthTest: false, transparent: true, dashSize: 0.08 * unit, gapSize: 0.05 * unit }));
+      line.computeLineDistances();
+      line.renderOrder = 998;
+      group.add(line);
+    };
+    leg(m.a, corner, LEVEL);
+    leg(corner, m.b, RISE);
+  }
+
+  /** A square drawn on a surface at a point, square to its direction n (0.3 m across, or less for a short gap). */
+  surfaceMark(v, at, n, group) {
+    if (!n) return;
+    const N = new THREE.Vector3(...n).normalize();
+    const u = new THREE.Vector3().crossVectors(N, Math.abs(N.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0)).normalize();
+    const w = new THREE.Vector3().crossVectors(N, u);
+    const h = 0.15 * (this.unit() || 1);
+    const c = v.local(at);
+    const corner = (a, b) => c.clone().addScaledVector(u, a * h).addScaledVector(w, b * h);
+    const geo = new THREE.BufferGeometry().setFromPoints([corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1), corner(-1, -1)]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: COLOR, depthTest: false, transparent: true, opacity: 0.8 }));
+    line.renderOrder = 998;
+    group.add(line);
+  }
+
   dropGroup(v, key) {
     const g = v[key];
     if (!g) return;
@@ -320,20 +390,35 @@ export class MeasureTool {
       return `<div class="measure-label${live ? ' live' : ''}" data-i="${live ? 'live' : i}">${this.fmt(d)}</div>`;
     }).join('');
     this.labelItems = items;
-    const last = this.first && this.hover ? items[items.length - 1].m : this.list[this.list.length - 1];
+    const live = !!(this.first && this.hover);
+    const last = live ? items[items.length - 1].m : this.list[this.list.length - 1];
     const res = this.panel.querySelector('[data-mr="result"]');
+    const metres = (u) => (Math.abs(this.metres(u)) >= 1 && Math.abs(this.metres(u)) < 10 ? ` <span class="muted">= ${this.metres(u).toFixed(3)} m</span>` : '');
     if (!last) {
-      res.innerHTML = `<p class="muted small">${this.mode === 'points' ? 'Click two points on the model.' : 'Click a surface, then another: the distance between them is measured square to the first.'}</p>`;
+      res.innerHTML = `<p class="muted small">${this.mode === 'points'
+        ? 'The straight distance between the two points, and how much of it is level and how much up or down.'
+        : 'How far apart two surfaces are, measured square to the first one: a clearance, a wall\'s or a slab\'s thickness.'}</p>`;
     } else if (last.mode === 'points') {
-      const d = sub(last.b, last.a);
-      res.innerHTML = `<div class="mp-big">${this.fmt(len(d))}</div>
-        <div class="mp-axes"><span>ΔX ${this.fmt(Math.abs(d[0]))}</span><span>ΔY ${this.fmt(Math.abs(d[1]))}</span><span>ΔZ ${this.fmt(Math.abs(d[2]))}</span></div>
-        <div class="muted small">Level: ${this.fmt(Math.hypot(d[0], d[1]))} across, ${this.fmt(Math.abs(d[2]))} up or down</div>`;
+      const { level, rise, d } = this.parts(last);
+      const all = len(d);
+      res.innerHTML = `<div class="mp-what">${live ? 'Distance to the mouse' : 'Distance'}</div>
+        <div class="mp-big">${this.fmt(len(d))}${metres(len(d))}</div>
+        <div class="mp-rows">
+          <div><i style="border-color:#1e88e5"></i>Level (across)<b>${this.fmt(level, all)}</b></div>
+          <div><i style="border-color:#2e7d32"></i>Up or down<b>${this.fmt(rise, all)}</b></div>
+        </div>
+        <div class="muted small">Along east–west (X) ${this.fmt(Math.abs(d[0]), all)} · north–south (Y) ${this.fmt(Math.abs(d[1]), all)}</div>`;
     } else {
-      res.innerHTML = `<div class="mp-big">${this.fmt(last.distance)}</div>
-        <div class="muted small">${last.angle > 2 ? `⚠ The surfaces are not parallel (${last.angle.toFixed(0)}° apart): measured from the second point, square to the first surface.` : 'Between the two surfaces, square to them.'}</div>`;
+      const same = this.metres(last.distance) < 0.0005;
+      res.innerHTML = `<div class="mp-what">${live ? 'Gap to the mouse' : 'Gap'}</div>
+        <div class="mp-big">${this.fmt(last.distance)}${metres(last.distance)}</div>
+        <div class="muted small">${same
+          ? '⚠ Both clicks are on the same flat surface (or one in line with it), so there is no gap between them. Click the first surface, then the one across the gap from it.'
+          : last.angle > 2
+            ? `⚠ The two surfaces are ${last.angle.toFixed(0)}° from parallel: this is how far the second click is from the first surface, measured square to it.`
+            : 'Measured square to the first surface (the orange square).'}</div>`;
     }
-    if (this.list.length > 1) res.insertAdjacentHTML('beforeend', `<div class="muted small">${this.list.length} measurements shown</div>`);
+    if (this.list.length > 1) res.insertAdjacentHTML('beforeend', `<div class="muted small">${this.list.length} measurements kept in the view</div>`);
     if (v) this.place();
   }
 
