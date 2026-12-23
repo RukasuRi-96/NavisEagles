@@ -522,3 +522,84 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .props-from { margin: 6px 8px 2px; padding: 4px 8px; border-radius: 4px; font-size: 11px; background: #e3eefb; color: #0d47a1; }
 .props-from.new { background: #e8f5e9; color: #1b5e20; }
 .props-from.gone { background: #fff3e0; color: #8a4b00; }
+
+/* ---------- 0.12: compass, right-click menus, measuring, appended files ---------- */
+.compass { position: absolute; right: 8px; bottom: 28px; z-index: 3; width: 84px; height: 84px; user-select: none; }
+.compass svg { overflow: visible; display: block; }
+.compass .c-ring { fill: rgba(255, 255, 255, .35); stroke: rgba(40, 55, 70, .55); stroke-width: 1.5; }
+.compass .c-north { fill: #d23c3c; opacity: .85; }
+.compass .c-dir circle { fill: rgba(255, 255, 255, .92); stroke: rgba(40, 55, 70, .45); stroke-width: 1; }
+.compass .c-dir text { font: 700 10px system-ui, sans-serif; fill: #34404d; pointer-events: none; }
+.compass .c-dir[data-dir="N"] circle { fill: #d23c3c; stroke: #a52a2a; }
+.compass .c-dir[data-dir="N"] text { fill: #fff; }
+.compass .c-dir { cursor: pointer; }
+.compass .c-dir:hover circle { stroke: var(--accent); stroke-width: 2; }
+.viewers.compare .viewer:not(.after) .compass { bottom: 56px; }
+
+.ctx-menu { position: fixed; z-index: 1000; min-width: 200px; max-width: 320px; background: #fff; color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; box-shadow: 0 10px 28px rgba(20, 30, 45, .25); padding: 4px; font-size: 13px; }
+.ctx-menu .ctx-title { padding: 4px 10px 5px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); margin-bottom: 3px; }
+.ctx-menu button { display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 14px; border: 0; background: none; text-align: left; padding: 6px 10px; border-radius: 4px; cursor: pointer; font: inherit; color: inherit; }
+.ctx-menu button small { color: var(--muted); font-size: 11px; text-align: right; }
+.ctx-menu button:hover:not(:disabled), .ctx-menu button:focus-visible { background: var(--accent-soft); outline: none; }
+.ctx-menu button:disabled { color: #9aa5b1; cursor: default; }
+.ctx-menu button.danger { color: #b3261e; }
+.ctx-menu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 4px; }
+
+/* the selection tree: a hidden object is greyed as in Navisworks, see-through ones lighter; an eye on each row */
+.st-hide .st-name { color: #a7b0bb; text-decoration: none; }
+.st-hide .st-icon { color: #c5ccd4; }
+.st-ghost .st-name { color: #7f8c99; font-style: italic; }
+.st-ghost .st-icon { opacity: .5; }
+.st-replaced .st-name { font-style: italic; }
+.st-row { position: relative; }
+.st-eye { margin-left: auto; flex: none; border: 0; background: none; padding: 0 4px; font-size: 11px; line-height: 1; cursor: pointer; opacity: 0; color: #607080; }
+.st-row:hover .st-eye, .st-row.st-hide .st-eye, .st-row.selected .st-eye { opacity: .85; }
+.st-eye:hover { opacity: 1; color: var(--accent); }
+.st-tag { flex: none; margin-left: 6px; font-size: 10px; color: #fff; background: #5b7fa6; border-radius: 3px; padding: 0 4px; }
+.rv-tree-grip { height: 6px; margin-top: -3px; cursor: ns-resize; flex: none; position: relative; z-index: 2; }
+.rv-tree-grip:hover, .rv-tree-grip.dragging { background: linear-gradient(transparent 2px, #9cc6f5 2px, #9cc6f5 4px, transparent 4px); }
+.rv-tree.sized.open { flex: 0 0 var(--rv-tree-h); min-height: 120px; }
+.rv-tree.big.open { flex: 1 1 auto; }
+.rv-tree-head { display: flex; align-items: center; gap: 4px; }
+.rv-tree-head .rv-tree-big { margin-left: auto; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 13px; }
+.rv-tree-head .rv-tree-big:hover { color: var(--accent); }
+
+/* the Append menu */
+#appendMenu .count:empty { display: none; }
+#appendMenu .count { font-size: 11px; background: var(--accent); color: #fff; border-radius: 8px; padding: 0 5px; margin: 0 2px; }
+.btn.has-append { border-color: var(--accent); }
+.menu-list.append-list { width: 340px; left: 0; right: auto; }
+.append-list .ap-intro { color: var(--muted); padding: 2px 4px 6px; }
+.append-list .ap-item { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; font-size: 12px; }
+.append-list .ap-head { display: flex; align-items: center; gap: 6px; }
+.append-list .ap-head b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.append-list .ap-head .rv-x { display: inline; width: auto; padding: 0 4px; }
+.append-list .ap-state { margin: 2px 0 4px; }
+.append-list .ap-note { color: #8a5a00; background: #fff6e0; border-radius: 4px; padding: 3px 6px; margin-bottom: 4px; }
+.append-list .ap-row { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+.append-list .ap-check { align-items: flex-start; }
+.append-list .ap-empty { padding: 4px; }
+.append-list > .btn { display: block; width: 100%; text-align: center; }
+.error-text { color: #b3261e; }
+.rv-list.tree-big > .pane-head, .rv-list.tree-big > #rvList, .rv-list.tree-big > #rvEmpty, .rv-list.tree-big > #rvFoot { display: none !important; }
+.rv-tree.open .rv-tree-grip { display: block; }
+.rv-tree:not(.open) .rv-tree-grip { display: none; }
+
+/* measuring */
+.measure-panel { position: absolute; left: 8px; top: 44px; z-index: 6; width: 300px; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 6px 20px rgba(20, 30, 45, .18); padding: 7px 10px; font-size: 12px; }
+.viewers.compare .measure-panel { top: 66px; }
+.measure-panel .mp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.measure-panel .mp-head .seg { margin-left: auto; }
+.measure-panel .mp-big { font-size: 20px; font-weight: 700; color: #c75100; font-variant-numeric: tabular-nums; }
+.measure-panel .mp-axes { display: flex; gap: 10px; font-variant-numeric: tabular-nums; color: #405060; margin: 2px 0; }
+.measure-panel .mp-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; border-top: 1px solid var(--line); padding-top: 5px; }
+.measure-panel .mp-snap { display: flex; align-items: center; gap: 4px; }
+.measure-labels { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
+.measure-label { position: absolute; left: 0; top: 0; background: #ff6d00; color: #fff; font: 600 11px system-ui, sans-serif; padding: 1px 6px; border-radius: 3px; white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); font-variant-numeric: tabular-nums; }
+.measure-label.live { background: rgba(255, 109, 0, .82); }
+.measure-cursor { position: absolute; left: -6px; top: -6px; width: 12px; height: 12px; border: 2px solid #ff6d00; border-radius: 50%; pointer-events: none; z-index: 5; }
+.measure-cursor.snap-corner { border-radius: 1px; background: rgba(255, 109, 0, .35); }
+.measure-cursor.snap-edge { border-radius: 50%; background: rgba(255, 109, 0, .25); transform-origin: center; }
+.viewer.measuring canvas { cursor: crosshair; }
+.rv-tree-head { white-space: nowrap; min-width: 0; }
+.rv-tree-head #rvTreeCount { overflow: hidden; text-overflow: ellipsis; min-width: 0; }

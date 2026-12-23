@@ -291,6 +291,7 @@ export class PageModel {
       best.point = p.clone();
       best.object = mesh;
       best.face = { normal: b.clone().sub(a).cross(c.clone().sub(a)).normalize() };
+      best.tri = [a.clone(), b.clone(), c.clone()];   // its corners, to snap a measurement to
       best.faceIndex = q / 3;
       best.pageObj = k;
       best.frag = this.frag[k];

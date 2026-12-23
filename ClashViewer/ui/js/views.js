@@ -5,6 +5,9 @@ import { Viewer3D, linkViews, sameOrigin } from './viewer3d.js';
 import { ViewLoader, showSceneStatus } from './loader.js';
 import { drawMarkups } from './markup.js';
 import { SectionTool, planesSection } from './section.js';
+import { UndoStack } from './undo.js';
+import { showMenu } from './ctxmenu.js';
+import { MeasureTool } from './measure.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,8 +22,9 @@ function date(d) {
 
 export class ViewsScreen {
   /** toast(text, ms); compare: the newer models (whether to show them, their state and name); doc(): the file open. */
-  constructor({ toast, compare, doc }) {
+  constructor({ toast, compare, doc, toReview }) {
     this.toast = toast;
+    this.toReview = toReview;
     this.compare = compare;   // the newer models: whether to show them, and their state and name
     this.doc = doc;
     this.visible = false;
@@ -33,6 +37,7 @@ export class ViewsScreen {
     this.loaded = false;
     this.cache = new Map();
     this.openToken = 0;
+    this.history = new UndoStack();   // moves of the view and section changes, undone in order (Ctrl+Z)
     $('viewSearch').oninput = () => this.renderTree();
     $('viewTree').onclick = (e) => {
       const f = e.target.closest('[data-folder]');
@@ -45,17 +50,36 @@ export class ViewsScreen {
       const v = e.target.closest('[data-view]');
       if (v) this.open(Number(v.dataset.view), false);
     };
+    // the NWD's own viewpoints cannot be changed in it: a copy in Review can be renamed, changed and deleted
+    $('viewTree').addEventListener('contextmenu', (e) => {
+      const li = e.target.closest('[data-view]');
+      if (!li) return;
+      const id = Number(li.dataset.view);
+      const name = li.getAttribute('title') || 'Viewpoint';
+      showMenu(e, [
+        { label: 'Go to view', run: () => this.open(id, false) },
+        { label: 'Edit a copy in Review', hint: 'rename, change, comment, mark up or delete it there', run: async () => { await this.open(id, false); this.toReview?.(); } },
+        { label: 'Copy name', run: () => navigator.clipboard.writeText(name).then(() => this.toast('Name copied'), () => this.toast('Could not copy')) },
+        '-',
+        { label: 'The NWD\'s own viewpoints are read-only', hint: 'Navisworks keeps them in the file', disabled: true, run: () => {} },
+      ], name);
+    });
     // the viewpoint's section planes to start with; they can be moved, or a box used instead
     this.section = new SectionTool({
       host: $('viewViewer'), seg: $('viewSecSeg'), below: () => $('viewViewer').querySelector('.viewer-tools'),
       viewer: () => this.viewer, others: () => (this.afterViewer && this.sideBySide() && this.compare.ready() ? [this.afterViewer] : []),
-      unit: () => this.doc()?.unitsPerMetre || 1, bounds: () => this.doc()?.bounds, toast,
+      unit: () => this.doc()?.unitsPerMetre || 1, bounds: () => this.doc()?.bounds, toast, undo: () => this.history,
       onChange: ({ reload, live }) => {
         if (live) { this.loader?.sectionMoved(); this.afterLoader?.sectionMoved(); return; }
         if (!reload) return;
         if (this.loader?.active) this.loader.load({ quick: false });
         if (this.afterLoader?.active) this.afterLoader.load({ quick: false });
       },
+    });
+    this.measure = new MeasureTool({
+      viewer: () => this.viewer, host: $('viewViewer'), button: $('btnViewMeasure'), toast,
+      below: () => $('viewViewer').querySelector('.viewer-tools'),
+      unit: () => this.doc()?.unitsPerMetre || 1, onStart: () => this.section.stopPicking(),
     });
     $('btnViewSaved').onclick = () => this.backToSaved();
     $('showMarkups').onchange = () => this.drawOverlay();
@@ -65,6 +89,11 @@ export class ViewsScreen {
     };
   }
 
+  /** Files appended to the open one changed: this file's view draws them (the newer models' view does not). */
+  appendedChanged() {
+    if (this.loader?.active) this.loader.load({ quick: false });
+  }
+
   /** Called when a file has been opened. */
   async reset(count) {
     this.loaded = false;
@@ -72,6 +101,8 @@ export class ViewsScreen {
     this.order = [];
     this.cache.clear();
     this.current = null;
+    this.history.clear();
+    this.measure.reset();
     this.collapsed.clear();
     $('viewSearch').value = '';
     $('viewTree').innerHTML = '';
@@ -92,6 +123,7 @@ export class ViewsScreen {
   async show() {
     if (!this.viewer) {
       this.viewer = new Viewer3D($('viewCanvas'));
+      this.viewer.useUndo(this.history);
       this.viewer.setOptions({ colours: true, highlight: false });
       this.loader = new ViewLoader(this.viewer, 'views', () => this.section.sceneExtra());
       this.section.attach(this.viewer);

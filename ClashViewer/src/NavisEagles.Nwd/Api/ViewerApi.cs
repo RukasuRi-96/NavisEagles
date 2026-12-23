@@ -76,6 +76,7 @@ public sealed partial class ViewerApi : IDisposable
     {
         int gen;
         StopComparison();   // it reads the file about to close
+        RemoveAppended(-1);  // files appended to the one closing
         lock (gate)
         {
             gen = ++generation;
@@ -134,6 +135,7 @@ public sealed partial class ViewerApi : IDisposable
             if (seg[1] == "update") return Update(method, seg.Length > 2 ? seg[2] : "");
             if (seg[1] == "compare") return Compare(method, seg, body);
             if (seg[1] == "review") return Review(method, seg, body);
+            if (seg[1] == "append") return Append(method, seg, body);
             if (seg[1] == "exists" && method == "POST")   // is the NWD of a progress file still where it was saved?
             {
                 var req = JsonSerializer.Deserialize<OpenRequest>(body ?? [], JsonOptions);
@@ -176,17 +178,17 @@ public sealed partial class ViewerApi : IDisposable
                         return new ApiResponse(200, "application/octet-stream", bytes);
                     }
                     break;
+                // node and fragment numbers past the open file's own are those of appended files (see Append)
                 case "nodes" when seg.Length == 4 && seg[3] == "properties" && int.TryParse(seg[2], out int node):
-                    return ApiResponse.Json(Properties(d, node));
+                    return node >= 0 ? NodeAt(d, node, true) : ApiResponse.Error(404, "No such object.");
                 case "nodes" when seg.Length == 3 && int.TryParse(seg[2], out int one):
-                    return one >= 0 && one < d.Tree.Count ? ApiResponse.Json(NodeDetail(d, one)) : ApiResponse.Error(404, "No such object.");
+                    return one >= 0 ? NodeAt(d, one, false) : ApiResponse.Error(404, "No such object.");
                 case "tree" when seg.Length == 2:
-                    return ApiResponse.Json(TreeBranch(d, int.TryParse(query["parent"], out int par) ? par : -1, int.TryParse(query["offset"], out int off) ? off : 0));
+                    return TreeAt(d, int.TryParse(query["parent"], out int par) ? par : -1, int.TryParse(query["offset"], out int off) ? off : 0);
                 case "bounds" when method == "POST":
-                    return Bounds(d, JsonSerializer.Deserialize<BoundsRequest>(body ?? [], JsonOptions)?.Nodes);
+                    return BoundsAt(d, JsonSerializer.Deserialize<BoundsRequest>(body ?? [], JsonOptions)?.Nodes);
                 case "fragments" when seg.Length == 3 && int.TryParse(seg[2], out int frag):
-                    if (d.Fragments is not { } frs || frag < 0 || frag >= frs.Count) return ApiResponse.Error(404, "No such object.");
-                    return ApiResponse.Json(NodeDetail(d, ObjectOf(d, frs.Node[frag])));
+                    return frag >= 0 ? FragmentAt(d, frag) : ApiResponse.Error(404, "No such object.");
                 case "export" when seg.Length == 3:
                     return Export(d, seg[2], method == "POST" ? JsonSerializer.Deserialize<ExportRequest>(body ?? [], JsonOptions) : null);
             }
@@ -203,16 +205,16 @@ public sealed partial class ViewerApi : IDisposable
     public sealed record BoundsRequest(int[]? Nodes);
 
     /// <summary>
-    /// What some selection tree nodes span, with everything under them: { found, min, max } in model coordinates
-    /// (a section box around the selection), or found: false when none of them has a shape.
+    /// What some selection tree nodes span, with everything under them, in the file's coordinates (a section box
+    /// around the selection); shapes 0 when none of them has a shape.
     /// </summary>
-    static ApiResponse Bounds(NwdDocument d, int[]? nodes)
+    static (double[] Min, double[] Max, int Shapes) BoundsOf(NwdDocument d, IEnumerable<int> nodes)
     {
-        if (d.Fragments is not { } fr) return ApiResponse.Json(new { found = false });
         double[] min = [double.MaxValue, double.MaxValue, double.MaxValue], max = [double.MinValue, double.MinValue, double.MinValue];
+        if (d.Fragments is not { } fr) return (min, max, 0);
         int shapes = 0, covered = -1;
         // in tree order, so that a node inside one already measured (a part and its whole) is not measured twice
-        foreach (var top in (nodes ?? []).Where(n => n >= 0 && n < d.Tree.Count).Distinct().Order().Take(100_000))
+        foreach (var top in nodes.Where(n => n >= 0 && n < d.Tree.Count).Distinct().Order().Take(100_000))
         {
             if (top < covered) continue;
             int end = d.Tree.SubtreeEnd(top);
@@ -230,7 +232,7 @@ public sealed partial class ViewerApi : IDisposable
                     shapes++;
                 }
         }
-        return shapes == 0 ? ApiResponse.Json(new { found = false }) : ApiResponse.Json(new { found = true, min, max, shapes });
+        return (min, max, shapes);
     }
 
     /// <summary>A camera view to draw (see <see cref="ViewRequest"/>), and the clash whose items to highlight.</summary>
@@ -294,16 +296,19 @@ public sealed partial class ViewerApi : IDisposable
             i1 = shown.SelectMany(res => new[] { res.Item1.Comp, res.Item1.Leaf }).Where(n => n >= 0).Distinct().ToArray();
             i2 = shown.SelectMany(res => new[] { res.Item2.Comp, res.Item2.Leaf }).Where(n => n >= 0).Distinct().ToArray();
         }
-        return BuildView(d, q, i1, i2, 1, null, null);
+        return BuildView(d, q, i1, i2, 1, null, null, withAppended: true);
     }
 
     /// <summary>Draws what the camera of <paramref name="q"/> sees, with i1 and i2 highlighted.</summary>
-    ApiResponse BuildView(NwdDocument d, SceneRequest q, int[]? i1, int[]? i2, double frameScale, double[]? frameOffset, bool[]? hidden)
+    /// <param name="withAppended">Also draw the files appended to the open one (see Append).</param>
+    ApiResponse BuildView(NwdDocument d, SceneRequest q, int[]? i1, int[]? i2, double frameScale, double[]? frameOffset, bool[]? hidden, bool withAppended = false)
     {
         byte[]? skip = null;
         try { if (!string.IsNullOrEmpty(q.Skip)) skip = Convert.FromBase64String(q.Skip); }
         catch (FormatException) { return ApiResponse.Error(400, "Skip is not base64."); }
         // a newer request on the same channel (the same 3D view) makes this one pointless
+        // models an appended file holds a newer copy of are left out (unless the user shows them again)
+        if (withAppended && hidden == null) hidden = OlderHidden(d);
         var cts = new CancellationTokenSource();
         string channel = q.Channel ?? "";
         lock (sceneChannels)
@@ -329,7 +334,9 @@ public sealed partial class ViewerApi : IDisposable
                 byte[] have = [];
                 try { if (!string.IsNullOrEmpty(q.Have)) have = Convert.FromBase64String(q.Have); }
                 catch (FormatException) { return ApiResponse.Error(400, "Have is not base64."); }
-                bytes = ViewStreamBuilder.Build(d, view, have, cts.Token, out _);
+                var extra = withAppended ? AppendedSources(d, view, q) : [];
+                bytes = extra.Count == 0 ? ViewStreamBuilder.Build(d, view, have, cts.Token, out _)
+                    : ViewStreamBuilder.Build([new StreamSource(d, view, 0, 0), .. extra], have, cts.Token, out _);
             }
             else bytes = ViewSceneBuilder.Build(d, view, cts.Token, out _);
             MemoryTrim.Soon();
@@ -462,9 +469,9 @@ public sealed partial class ViewerApi : IDisposable
         });
     }
 
-    internal static object ItemSummary(ItemInfo i) => new
+    internal static object ItemSummary(ItemInfo i, int nodeBase = 0) => new
     {
-        node = i.Node, label = i.Label, name = i.Name, type = i.Type, category = i.Category, family = i.Family,
+        node = i.Node + nodeBase, label = i.Label, name = i.Name, type = i.Type, category = i.Category, family = i.Family,
         typeName = i.TypeName, elementId = i.ElementId, ifcGuid = i.IfcGuid, model = i.Model, level = i.Level, layer = i.Layer,
     };
 
@@ -555,13 +562,16 @@ public sealed partial class ViewerApi : IDisposable
     }
 
     /// <summary>An object of the selection tree: what it is, where it is in the tree, and its properties.</summary>
-    internal static object NodeDetail(NwdDocument d, int node)
+    /// <param name="nodeBase">What the API adds to the file's node numbers (a file appended to the open one).</param>
+    /// <param name="appendedFrom">The appended file the object is in (null: the open file).</param>
+    internal static object NodeDetail(NwdDocument d, int node, int nodeBase = 0, string? appendedFrom = null)
     {
         var i = d.Item(node);
         return new
         {
-            summary = ItemSummary(i),
-            path = d.Tree.PathTo(node).Select(n => new { node = n, name = TreeName(d, n) }),
+            summary = ItemSummary(i, nodeBase),
+            appended = appendedFrom,
+            path = d.Tree.PathTo(node).Select(n => new { node = n + nodeBase, name = TreeName(d, n) }),
             uniqueId = i.UniqueId,
             workset = i.Workset,
             handle = i.Handle,
@@ -578,7 +588,7 @@ public sealed partial class ViewerApi : IDisposable
     const int BranchPage = 1000;
 
     /// <summary>One branch of the selection tree (parent -1: the top), a page at a time.</summary>
-    internal static object TreeBranch(NwdDocument d, int parent, int offset)
+    internal static object TreeBranch(NwdDocument d, int parent, int offset, int nodeBase = 0, string? appendedFrom = null, Func<int, string?>? replacedBy = null)
     {
         var t = d.Tree;
         IEnumerable<int> kids = parent < 0 ? t.Roots() : parent < t.Count ? t.Children(parent) : [];
@@ -586,18 +596,27 @@ public sealed partial class ViewerApi : IDisposable
         offset = Math.Clamp(offset, 0, all.Count);
         return new
         {
-            parent,
+            parent = parent < 0 ? parent : parent + nodeBase,
             total = all.Count,
             offset,
-            items = all.Skip(offset).Take(BranchPage).Select(n => new
-            {
-                node = n,
-                name = TreeName(d, n),
-                type = t.ClassName(n),
-                kids = t.SubtreeEnd(n) > n + 1,
-                geometry = t.IsGeometry(n),
-                file = t.IsPartition(n),
-            }),
+            items = all.Skip(offset).Take(BranchPage).Select(n => TreeRow(d, n, nodeBase, appendedFrom, replacedBy?.Invoke(n))),
+        };
+    }
+
+    /// <param name="replacedBy">The appended file whose newer copy of this model file is shown in its place.</param>
+    static object TreeRow(NwdDocument d, int n, int nodeBase, string? appendedFrom, string? replacedBy = null)
+    {
+        var t = d.Tree;
+        return new
+        {
+            node = n + nodeBase,
+            name = TreeName(d, n),
+            type = t.ClassName(n),
+            kids = t.SubtreeEnd(n) > n + 1,
+            geometry = t.IsGeometry(n),
+            file = t.IsPartition(n),
+            appended = appendedFrom,
+            replaced = replacedBy,
         };
     }
 
@@ -640,6 +659,7 @@ public sealed partial class ViewerApi : IDisposable
     public void Dispose()
     {
         CloseAfter();
+        RemoveAppended(-1);
         lock (gate) { generation++; doc?.Dispose(); doc = null; }
     }
 }

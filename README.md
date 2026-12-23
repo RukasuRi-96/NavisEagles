@@ -45,12 +45,13 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
   Sorting a column puts blanks last, so sorting by *Group* lists the groups first too.
 - *Columns* chooses what the list shows; the choice is remembered.
 - In the 3D view: left-drag (or Shift + middle-drag) to orbit, middle-drag or right-drag (or Shift + drag) to pan, and use the wheel to zoom towards the mouse. The view can be moved while it is still loading.
-- Moved the view by mistake? **Ctrl + Z** (or ⤺ at the bottom left of the view) goes back to the previous view, **Ctrl + Y** forward again.
+- **Ctrl + Z** (or ⤺ at the bottom left of the view) undoes the last thing you did: a move of the view, or a change to the section. **Ctrl + Y** does it again. Each tab keeps its own steps.
+- The compass at the bottom right shows north, east, south and west (north is the model's +Y). Click a letter to face that way.
+- **📏 Measure** (or **R**): *Point to point* gives the distance between two clicked points, with ΔX, ΔY and ΔZ; *Surface to surface* the distance between two surfaces, square to the first. Clicks snap to corners and edges. You can drag to turn the view between the two clicks; **Esc** stops measuring and *Clear* removes the measurements.
 - Fly with **W A S D** (forward, left, back, right) and **Q** / **E** (down, up); hold **Shift** to go faster. Once flying, **Space** goes up and **Ctrl** down, and dragging turns the view from where you stand, as in a game, until you click a point on the model to turn round it again.
 - Click an object, the clash point or a clash dot to orbit around that spot (shown by a green dot). Zoom in, click what you want to check, then left-drag to orbit around it.
   **C** gives the clash view, **V** the Navisworks view, **F** zooms to the two whole items, **P** turns the section planes on or off, and **B** the section box.
-- **Section:** *Box* (or **B**) cuts the model to a box around the clash, and the close-up then shows everything inside it. Drag the blue arrow on a face (or a dot: *Handles*) to move only that face. *Box around* puts the box round the clash (with the space chosen), *Item 1*, *Item 2*, the view or the whole model, and the box follows each clash you open. *Planes* cuts with up to six planes. The panel opens small; **▢** shows all of it and **×** closes it.
-  *Top* and *Bottom* cut from the top down or the bottom up, and each face has − / + buttons that move it by the step you choose. *Reset* puts the box back to the size chosen.
+- **Section:** *Box* (or **B**) cuts the model to a box around the clash, and the close-up then shows everything inside it. Drag the blue arrow on a face (or a dot: *Handles*) to move only that face, for example the top one to cut from the top down. *Box around* puts the box round the clash (with the space chosen), *Item 1* or *Item 2*, and the box follows each clash you open. *Align to surface* turns the box to lie on a surface you click. *Planes* cuts with up to six planes. The panel opens small; **▢** shows all of it (with *View* and *Whole model*) and **×** closes it.
 - In the clash view, *Around* sets how much of the surrounding model is drawn (items only, or 1 to 20 m around the clash).
   In the Navisworks view, the largest objects load first and smaller ones fill in when you stop moving.
   *Red / green* highlights the two items; *See-through* makes the rest transparent.
@@ -95,21 +96,28 @@ The **Review** tab is for your own comments, made the way Navisworks Freedom use
 
 1. Move to what you want to comment on. **Section › Planes** cuts the model: drag the blue arrow in the view to move a plane, or click *Rotate* and drag a ring to turn it. Each of the six planes can be aligned to the top, bottom, sides, the view or a surface you click. **Section › Box** cuts to a box whose faces you move one by one with arrows (or dots); *Align to surface* turns the box to lie on a surface you click, and *Square to model* turns it back.
    *Box around* puts the box round the objects selected, what the view looks at, or the whole model. If the arrow is out of sight, **⌖ Bring here** puts it in the middle of the view. The section panel opens small, so you keep dragging the arrows; **▢** shows all of it. Clashes and Viewpoints have the same section tool.
-2. **Save view** (or **N**) keeps the camera and the cut as a review viewpoint. Double-click it in the list (or press **F2**) to rename it. Draw on it with *Cloud*, *Arrow*, *Line*, *Ellipse*, *Draw* or *Text*, and write comments with a status on the right. Drawing on a view that isn't saved yet saves it first, as in Navisworks.
+2. **Save view** (or **N**) keeps the camera and the cut as a review viewpoint. Double-click it in the list (or press **F2**) to rename it, or right-click it to rename, move to a folder, update, duplicate, export or delete it. **Ctrl + Z** undoes any step, including a delete. Draw on it with *Cloud*, *Arrow*, *Line*, *Ellipse*, *Draw* or *Text*, and write comments with a status on the right. Drawing on a view that isn't saved yet saves it first, as in Navisworks.
 3. **Export XML for Navisworks** saves every review viewpoint (or *Selected only*) as a Navisworks viewpoints XML file. Send it to someone with Navisworks Manage or Simulate: they open the NWD, right-click in *Saved Viewpoints*, choose *Import Viewpoints*, pick the file and save the NWD. The viewpoints arrive in a folder called *NavisEagles review*, with their comments, markups and section cuts.
    If Navisworks refuses the file, keep the message it shows and report it.
 4. **Import XML** reads a viewpoints file back, from this program or exported from Navisworks, so a review can be passed around the team.
 
 - **⬚ Select** shows an object's properties when you click it (Ctrl + click adds more); dragging still turns the view. **Esc** clears the selection, then goes back to moving around.
-- **Selection tree** (under the review viewpoints; click its heading to show or hide it) lists the model files, levels, categories, families, types and elements. Select in it (Ctrl + click adds, Shift + click a range), then *Hide*, *See-through*, *Unhide*, *Hide others*, *See-through others* or *Show all*.
+- **Selection tree** (under the review viewpoints; click its heading to show or hide it) lists the model files, levels, categories, families, types and elements. Select in it (Ctrl + click adds, Shift + click a range), then *Hide*, *See-through*, *Unhide*, *Hide others*, *See-through others* or *Show all*, or right-click a row for these and *Zoom to*, *Section box around* and *Properties*. The 👁 at the end of a row hides or shows it at once. Hidden objects are greyed, as in Navisworks. Drag the line above the tree to make it taller, or click ⤢ to let it fill the panel.
 - **Review** in the Clashes and Viewpoints tabs opens the clash or the viewpoint in Review, with its section as shown (a clash shown with no section gets a box around it), to look around. It becomes a review viewpoint once you save it, draw on it or comment.
 - **⛶** or **F11** shows only the 3D view, full screen. In Review, *Panels* hides the side panels, and the panels' edges can be dragged.
 - *Detail* (High by default, one setting for every 3D view) sets how much of the model loads once the view stops moving: *Normal*, *High*, *Highest* or *All objects*. Higher shows more small objects, but takes longer and needs a better graphics card. *All objects* loads every object in view, however small, in steps, largest first; when objects are left out, the line at the bottom of the view says how many and offers **Show all**.
 - Reviews are kept on your PC, one for each NWD (by its full path), and stay when the NWD is replaced by a newer one at the same place.
 
+### Checking your latest NWC export (Append)
+
+**＋ Append** at the top adds NWC or NWD files to the open NWD, as Navisworks' *Append* does: for example your Revit model's latest NWC export next to the consultant's NWD, to check it before it goes out. NWC files can also be dropped on the window.
+When an appended file holds a newer copy of one of the NWD's model files (the same file name), the NWD's older copy is hidden and greyed in the selection tree; untick *Hide the open file's older copy* to see both.
+Appended files are drawn in Review, Viewpoints and the Navisworks view, listed at the end of the selection tree, and can be selected, hidden and measured. They aren't used to check clashes; that is what *Newer model* does.
+They are lined up with the NWD by their units, picked by how they sit on the NWD's copy of the same models. If one lands in the wrong place or size, choose its *Units* in the Append menu.
+
 ### Saving your progress
 
-**Progress › Save progress** (or **Ctrl + S**) saves a small `.ecv` file, usually a few kilobytes: the NWD's location, the screen, the test and clash shown, the filters, the camera, the section, the selection, and your review viewpoints with their comments and markups.
+**Progress › Save progress** (or **Ctrl + S**) saves a small `.ecv` file, usually a few kilobytes: the NWD's location, the screen, the test and clash shown, the filters, the camera, the section, the selection, any appended files, and your review viewpoints with their comments and markups.
 **Progress › Open progress**, or dropping the file on the window, opens that NWD and carries on where the file was saved, on your PC or a colleague's. If the NWD isn't where it was, the program asks where it is.
 
 ### Updating
@@ -129,7 +137,7 @@ If the program's folder can't be changed with your Windows account (for example 
 
 - **Read-only.** NavisEagles shows the results as last saved in Navisworks. It can't re-run tests, and it never writes to the NWD: clash status changes go back as Excel or BCF, and review comments as the Navisworks viewpoints XML, which someone with Navisworks Manage imports.
 - **Review XML:** the file follows Navisworks' published viewpoints schema. A file from 0.8.1 imported into Navisworks Manage 2027 with its viewpoints, comments and markups; its clouds showed as a single arc, which 0.9.0 fixes (not yet tried in Navisworks). A section box turned with *Align to surface* hasn't been tried in Navisworks yet either. Freehand markups become a series of lines, since the XML has no freehand shape.
-- **NWD only.** NWC and NWF files don't contain clash results.
+- **NWD only.** NWC and NWF files don't contain clash results. NWC files can be appended to an open NWD; appending has been tried with an NWD, but not yet with an NWC exported from Revit.
 - **The NWD format isn't published by Autodesk.** NavisEagles reads it from what was learnt by studying NWD files. So far (December 2026) it has been tested on four consultant NWDs saved in Navisworks 2026 (up to 108 tests and 1,421 clashes), and on one NWD with other models appended whose clash tests were saved in an older version.
   NavisEagles checks itself: every record in the file that looks like a clash is counted, and if any could not be read, a warning above the test list says how many and in which tests. Navisworks' *Clashes* column counts each clash group as one, so it can show fewer than the clashes listed here; hover over a test's count to see Navisworks' number.
   The saved viewpoints are checked the same way: each viewpoint's section planes are counted in the file without the reader, and a warning above the viewpoint list says if any could not be read.

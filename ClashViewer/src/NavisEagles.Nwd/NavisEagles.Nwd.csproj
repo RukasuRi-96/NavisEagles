@@ -4,4 +4,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>NavisEagles.Nwd</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NavisEagles.Nwd.Tests" />
+  </ItemGroup>
 </Project>

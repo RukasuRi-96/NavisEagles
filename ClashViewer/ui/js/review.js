@@ -9,6 +9,9 @@ import { drawMarkups } from './markup.js';
 import { RedlinePad } from './redline.js';
 import { SelectionTree } from './seltree.js';
 import { propsHtml } from './props.js';
+import { UndoStack } from './undo.js';
+import { showMenu } from './ctxmenu.js';
+import { MeasureTool } from './measure.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,14 +44,16 @@ export class ReviewScreen {
     this.moved = false;
     this.changed = false;          // the section was changed since the viewpoint was opened
     this.loaded = false;
-    this.undoList = [];
+    // every step to undo on this screen, in order: moves of the view, section, markups, hiding, viewpoint changes
+    this.history = new UndoStack();
     this.collapsed = new Set();
     this.author = localStorage.getItem('reviewAuthor') || '';
     this.section = new SectionTool({
       host: $('rvViewer'), seg: document.querySelector('#reviewWorkspace .rv-bar'),
       viewer: () => this.viewer, unit: () => this.unit, bounds: () => this.doc?.bounds,
       toast: (t, ms) => this.toast(t, ms), hint: (t) => this.hint(t),
-      onPickStart: () => this.setTool(null),
+      onPickStart: () => { this.measure?.stop(); this.setTool(null); },
+      undo: () => this.history,
       onChange: ({ reload, live }) => {
         if (!this.viewer) return;
         if (live) this.loader.sectionMoved(); else if (reload) this.loader.load({ quick: false });
@@ -61,7 +66,8 @@ export class ReviewScreen {
       }],
     });
     this.tree = new SelectionTree({
-      list: $('rvTree'), toast: (t, ms) => this.toast(t, ms),
+      list: $('rvTree'), toast: (t, ms) => this.toast(t, ms), undo: () => this.history,
+      onMenu: (e, node) => this.treeMenu(e, node),
       onChange: () => this.selectionChanged(),
       onFocus: (node) => this.showProps(node),
     });
@@ -82,7 +88,8 @@ export class ReviewScreen {
     this.unit = doc.unitsPerMetre || 1;
     this.views = [];
     this.currentId = null;
-    this.undoList = [];
+    this.history.clear();
+    this.measure?.reset();
     this.loaded = false;
     this.started = false;
     this.pendingOpen = null;
@@ -178,7 +185,7 @@ export class ReviewScreen {
 
   makeViewer() {
     const v = this.viewer = new Viewer3D($('rvCanvas'));
-    v.historyKeys = false;   // Ctrl+Z here also undoes markups, in the order things were done (see undo)
+    v.useUndo(this.history);   // Ctrl+Z here also undoes markups, hiding and so on, in the order things were done
     v.setOptions({ colours: true, highlight: true, ghost: $('rvGhost').checked });
     // one view, two models: only the loader of the model shown is active (the camera and section stay as they are)
     this.beforeLoader = new ViewLoader(v, 'review', () => (this.model === 'before' ? this.sceneExtra() : null));
@@ -208,6 +215,11 @@ export class ReviewScreen {
     });
     v.on('pick', (p) => this.onPick(p));
     this.section.attach(v);
+    this.measure = new MeasureTool({
+      viewer: () => this.viewer, host: $('rvViewer'), button: $('rvMeasure'), toast: (t, ms) => this.toast(t, ms),
+      unit: () => this.unit,
+      onStart: () => { this.section.stopPicking(); this.setTool(null, true); },
+    });
     this.pad = new RedlinePad({
       host: $('rvViewer'), svg: $('rvDraft'), viewer: v,
       onBegin: () => this.beginMarkup(),
@@ -274,6 +286,12 @@ export class ReviewScreen {
     $('rvProps').hidden = true;
     this.renderModel();
     if (this.viewer && this.started && !$('reviewWorkspace').hidden) this.loader.start();
+  }
+
+  /** Files appended to the open one changed: they are drawn with this file's model and listed in the tree. */
+  appendedChanged() {
+    this.tree.reloadRoots();
+    if (this.model === 'before' && this.beforeLoader?.active) this.beforeLoader.load({ quick: false });
   }
 
   /** The newer models were added, changed or closed. */
@@ -398,7 +416,38 @@ export class ReviewScreen {
     this.renderList();
     this.renderDetail();
     this.drawOverlay();
+    this.did(`Save "${v.name}"`, () => this.removeView(v), () => this.insertView(v, this.views.length), null);
     return v;
+  }
+
+  /**
+   * A change already made, kept as a step to undo: undo() and redo() change the data; the review is then saved
+   * and shown again. view: the viewpoint it is in, opened when the step is undone or done again.
+   */
+  did(label, undo, redo, view) {
+    const wrap = (fn) => () => {
+      fn();
+      if (view && this.views.includes(view) && view !== this.current) this.open(view.id);
+      this.save();
+      this.renderList();
+      this.renderDetail();
+      this.drawOverlay();
+    };
+    this.history.push({ label, undo: wrap(undo), redo: wrap(redo) });
+  }
+
+  removeView(v) {
+    const i = this.views.indexOf(v);
+    if (i < 0) return -1;
+    this.views.splice(i, 1);
+    if (this.currentId === v.id) this.currentId = null;
+    return i;
+  }
+
+  insertView(v, i) {
+    if (this.views.includes(v)) return;
+    this.views.splice(Math.min(Math.max(0, i), this.views.length), 0, v);
+    this.open(v.id);
   }
 
   /** Make the viewpoint shown now the selected one's camera and section. */
@@ -406,8 +455,11 @@ export class ReviewScreen {
     const v = this.current;
     if (!v) return;
     if (v.redlines.length && this.moved && !confirm(`The ${v.redlines.length} markup${v.redlines.length > 1 ? 's' : ''} of "${v.name}" were drawn on its old view and will stay where they are on the screen. Update the viewpoint?`)) return;
+    const was = { camera: v.camera, section: v.section };
     v.camera = this.captureCamera();
     v.section = this.captureSection();
+    const now = { camera: v.camera, section: v.section };
+    this.did(`Update "${v.name}"`, () => { Object.assign(v, was); this.reopen(v); }, () => { Object.assign(v, now); this.reopen(v); }, v);
     this.moved = false;
     this.changed = false;
     this.save();
@@ -417,19 +469,41 @@ export class ReviewScreen {
     this.toast(`Updated "${v.name}" to the view shown`);
   }
 
-  deleteCurrent() {
-    const v = this.current;
+  deleteCurrent() { this.deleteView(this.current); }
+
+  /** Delete a viewpoint, after asking (Ctrl+Z brings it back). */
+  deleteView(v) {
     if (!v) return;
     const what = [v.comments.length && `${v.comments.length} comment${v.comments.length > 1 ? 's' : ''}`, v.redlines.length && `${v.redlines.length} markup${v.redlines.length > 1 ? 's' : ''}`].filter(Boolean).join(' and ');
-    if (!confirm(`Delete the viewpoint "${v.name}"${what ? ` with its ${what}` : ''}?`)) return;
-    const i = this.views.indexOf(v);
-    this.views.splice(i, 1);
-    this.currentId = null;
-    this.undoList = this.undoList.filter((u) => u.view !== v);
+    if (!confirm(`Delete the viewpoint "${v.name}"${what ? ` with its ${what}` : ''}?\n\nCtrl+Z brings it back.`)) return;
+    const i = this.removeView(v);
     this.save();
     this.renderList();
     this.renderDetail();
     this.drawOverlay();
+    this.did(`Delete "${v.name}"`, () => this.insertView(v, i), () => this.removeView(v), null);
+    this.toast(`Deleted "${v.name}" (Ctrl+Z brings it back)`, 4000);
+  }
+
+  /** A copy of a viewpoint, with its markups and section (not its comments), just after it. */
+  duplicateView(v) {
+    if (!v) return;
+    const c = clone(v);
+    c.id = uid();
+    c.name = this.uniqueName(`${v.name} copy`);
+    c.comments = [];
+    c.created = new Date().toISOString();
+    const i = this.views.indexOf(v) + 1;
+    this.insertView(c, i);
+    this.save();
+    this.renderList();
+    this.did(`Copy "${v.name}"`, () => this.removeView(c), () => this.insertView(c, i), null);
+    this.toast(`Made "${c.name}"`);
+  }
+
+  /** A viewpoint's camera or section changed by undo: show it again when it is the one shown. */
+  reopen(v) {
+    if (v === this.current) { this.applyCamera(v); this.section.set(v.section); this.loader?.load({ quick: false }); }
   }
 
   /**
@@ -489,7 +563,7 @@ export class ReviewScreen {
     const v = this.current;
     if (!v) return;
     v.redlines.push(r);
-    this.undoList.push({ view: v, kind: 'add', redline: r, time: performance.now() });
+    this.did('Markup', () => { const i = v.redlines.lastIndexOf(r); if (i >= 0) v.redlines.splice(i, 1); }, () => v.redlines.push(r), v);
     this.save();
     this.drawOverlay();
     this.renderDetail();
@@ -500,31 +574,30 @@ export class ReviewScreen {
     const v = this.current;
     if (!v) return;
     const [r] = v.redlines.splice(i, 1);
-    this.undoList.push({ view: v, kind: 'erase', redline: r, index: i, time: performance.now() });
+    this.did('Rub out', () => v.redlines.splice(Math.min(i, v.redlines.length), 0, r), () => { const k = v.redlines.indexOf(r); if (k >= 0) v.redlines.splice(k, 1); }, v);
     this.save();
     this.drawOverlay();
     this.renderDetail();
     this.renderList();
   }
 
-  /** Undo the latest step: a markup drawn or rubbed out, or a move of the view (Ctrl+Z). */
+  /** Undo the last step, whatever it was: a move of the view, the section, a markup, hiding, a viewpoint change (Ctrl+Z). */
   undo() {
-    const last = this.undoList.at(-1);
-    const view = this.viewer?.lastViewChange || 0;
-    if (view && (!last || view > last.time)) { this.viewer.goView(-1); return; }
-    const u = this.undoList.pop();
-    if (!u) { this.toast('Nothing to undo'); return; }
-    if (u.kind === 'add') {
-      const i = u.view.redlines.lastIndexOf(u.redline);
-      if (i >= 0) u.view.redlines.splice(i, 1);
-    } else {
-      u.view.redlines.splice(Math.min(u.index, u.view.redlines.length), 0, u.redline);
-    }
-    if (u.view !== this.current) this.open(u.view.id);
+    const s = this.history.undo();
+    if (!s) this.toast('Nothing to undo');
+    else if (!s.view) this.toast(`Undone: ${s.label}`, 1500);
+  }
+
+  /** Rename a viewpoint (Ctrl+Z puts the old name back). */
+  setName(v, text) {
+    text = text.trim();
+    if (!text || text === v.name) return;
+    const was = v.name;
+    v.name = text;
+    this.did('Rename', () => { v.name = was; }, () => { v.name = text; }, null);
     this.save();
-    this.drawOverlay();
-    this.renderDetail();
     this.renderList();
+    if (v === this.current) this.renderDetail();
   }
 
   /** Rename a viewpoint where it is listed: Enter keeps the new name, Esc leaves it as it was. */
@@ -544,12 +617,7 @@ export class ReviewScreen {
     const finish = (keep) => {
       if (done) return;
       done = true;
-      const text = box.value.trim();
-      if (keep && text && text !== v.name) {
-        v.name = text;
-        this.save();
-        if (v === this.current) this.renderDetail();
-      }
+      if (keep) this.setName(v, box.value);
       this.renderList();
     };
     box.onkeydown = (e) => {
@@ -560,9 +628,11 @@ export class ReviewScreen {
     box.onclick = (e) => e.stopPropagation();
   }
 
-  /** Forward again to the view undone (Ctrl+Y). */
+  /** Do again the step undone (Ctrl+Y). */
   redo() {
-    if (!this.viewer?.goView(1)) this.toast('Nothing to redo');
+    const s = this.history.redo();
+    if (!s) this.toast('Nothing to redo');
+    else if (!s.view) this.toast(`Done again: ${s.label}`, 1500);
   }
 
   drawOverlay() {
@@ -574,8 +644,9 @@ export class ReviewScreen {
     drawMarkups(svg, v.redlines, this.viewer.frame(), this.viewer.width, this.viewer.height);
   }
 
-  setTool(tool) {
+  setTool(tool, keepMeasure = false) {
     this.section.stopPicking();
+    if (!keepMeasure) this.measure?.stop();
     const select = tool === 'select';
     this.pad?.setTool(select ? null : tool);
     if (this.viewer) this.viewer.selectMode = select;
@@ -745,7 +816,8 @@ export class ReviewScreen {
       new: 'Only in the newer models: it is not in this file, so it cannot be selected in the tree.',
       gone: 'This file\'s object: it is not in the newer models.',
     }[from];
-    $('rvPropsBody').innerHTML = `${where ? `<p class="props-from ${from}">${where}</p>` : ''}${n > 1 ? `<p class="muted small pad">${n.toLocaleString('en')} objects selected; showing the last one picked.</p>` : ''}
+    const appended = d.appended ? `<p class="props-from after">From an appended file: <b>${esc(d.appended)}</b></p>` : '';
+    $('rvPropsBody').innerHTML = `${appended}${where ? `<p class="props-from ${from}">${where}</p>` : ''}${n > 1 ? `<p class="muted small pad">${n.toLocaleString('en')} objects selected; showing the last one picked.</p>` : ''}
       <dl class="kv">${kv('Model file', m.model)}${kv('Category', m.category)}${kv('Family', m.family)}${kv('Type', m.typeName)}${kv('Level', m.level)}${kv('Layer', m.layer)}
       ${id('Element ID', m.elementId)}${id('IFC GUID', m.ifcGuid)}${kv('Workset', d.workset)}</dl>
       <input class="prop-filter" id="rvPropFilter" type="search" placeholder="Filter properties" value="${esc(this.propFilter || '')}">
@@ -764,7 +836,9 @@ export class ReviewScreen {
       this.toast(`Comments are kept with a viewpoint: saved this view as "${v.name}"`, 4000);
     }
     const id = Math.max(0, ...v.comments.map((c) => c.id || 0)) + 1;
-    v.comments.push({ id, author: this.author || 'Reviewer', body, status, time: new Date().toISOString() });
+    const c = { id, author: this.author || 'Reviewer', body, status, time: new Date().toISOString() };
+    v.comments.push(c);
+    this.did('Comment', () => { const i = v.comments.indexOf(c); if (i >= 0) v.comments.splice(i, 1); }, () => v.comments.push(c), v);
     this.save();
     this.renderDetail();
     this.renderList();
@@ -877,7 +951,7 @@ export class ReviewScreen {
       ${v.redlines.length ? `<ul class="rv-marks">${v.redlines.map((r, i) => `<li><span class="sw" style="background:${esc(r.color)}"></span>${esc(KIND[r.kind] || r.kind)}${r.text ? `: ${esc(r.text)}` : ''}<button class="rv-x" data-rdel="${i}" title="Delete this markup">×</button></li>`).join('')}</ul>`
         : '<p class="muted pad small">No markups. Pick a tool above the view and draw on it.</p>'}
       <dl class="kv"><dt>Camera</dt><dd>${cam}</dd><dt>Section</dt><dd>${sec}</dd><dt>Made</dt><dd>${date(v.created)}</dd></dl>`;
-    el.querySelector('#rvName').onchange = (e) => { v.name = e.target.value.trim() || v.name; e.target.value = v.name; this.save(); this.renderList(); };
+    el.querySelector('#rvName').onchange = (e) => { this.setName(v, e.target.value); e.target.value = v.name; };
     el.querySelector('#rvName').onkeydown = (e) => {
       if (e.key === 'Enter') e.target.blur();
       else if (e.key === 'Escape') { e.target.value = v.name; e.target.blur(); }
@@ -896,14 +970,22 @@ export class ReviewScreen {
     el.onchange = (e) => {
       const i = e.target.dataset.cstatus;
       if (i == null) return;
-      v.comments[Number(i)].status = e.target.value;
-      e.target.className = `rv-c-status st-${e.target.value}`;
+      const c = v.comments[Number(i)], was = c.status, now = e.target.value;
+      c.status = now;
+      e.target.className = `rv-c-status st-${now}`;
+      this.did('Comment status', () => { c.status = was; }, () => { c.status = now; }, v);
       this.save();
       this.renderList();
     };
     el.onclick = (e) => {
       const c = e.target.closest('[data-cdel]');
-      if (c && confirm('Delete this comment?')) { v.comments.splice(Number(c.dataset.cdel), 1); this.save(); this.renderDetail(); this.renderList(); return; }
+      if (c && confirm('Delete this comment?')) {
+        const k = Number(c.dataset.cdel);
+        const [gone] = v.comments.splice(k, 1);
+        this.did('Delete comment', () => v.comments.splice(Math.min(k, v.comments.length), 0, gone), () => { const j = v.comments.indexOf(gone); if (j >= 0) v.comments.splice(j, 1); }, v);
+        this.save(); this.renderDetail(); this.renderList();
+        return;
+      }
       const r = e.target.closest('[data-rdel]');
       if (r) this.eraseRedline(Number(r.dataset.rdel));
     };
@@ -934,8 +1016,8 @@ export class ReviewScreen {
 
   // ---------- XML ----------
 
-  async exportXml(onlyCurrent) {
-    const views = onlyCurrent ? [this.current].filter(Boolean) : this.views;
+  async exportXml(onlyCurrent, one = null) {
+    const views = one ? [one] : onlyCurrent ? [this.current].filter(Boolean) : this.views;
     if (!views.length) { this.toast('There are no review viewpoints to export yet.'); return; }
     this.flush();
     try {
@@ -994,6 +1076,11 @@ export class ReviewScreen {
       // again, so the second lands on a new row: a dblclick event would not)
       if (e.detail === 2) this.rename(v.dataset.view); else if (e.detail < 2) this.open(v.dataset.view, false);
     };
+    $('rvList').addEventListener('contextmenu', (e) => {
+      const li = e.target.closest('[data-view]');
+      if (!li || e.target.closest('input')) return;
+      this.viewMenu(e, this.views.find((x) => x.id === li.dataset.view));
+    });
     $('rvNew').onclick = () => { const v = this.saveNew(); this.toast(`Saved as "${v.name}"`); };
     $('rvExport').onclick = () => this.exportXml(false);
     $('rvExportOne').onclick = () => this.exportXml(true);
@@ -1008,7 +1095,11 @@ export class ReviewScreen {
     for (const b of document.querySelectorAll('#rvTools [data-tool]')) b.onclick = () => this.setTool(b.dataset.tool || null);
 
     // the selection tree and properties
-    $('rvTreeHead').onclick = () => this.showTree(!this.treeOpen);
+    $('rvTreeHead').onclick = (e) => {
+      if (e.target.closest('#rvTreeBig')) { this.bigTree(!$('rvTreeBox').classList.contains('big')); return; }
+      this.showTree(!this.treeOpen);
+    };
+    this.bindTreeGrip();
     if (localStorage.getItem('reviewTree') === '1') this.showTree(true);
     for (const b of document.querySelectorAll('#rvTreeBox [data-vis]')) b.onclick = () => this.tree.apply(b.dataset.vis);
     $('rvPropsClose').onclick = () => { $('rvProps').hidden = true; };
@@ -1046,6 +1137,110 @@ export class ReviewScreen {
 
     this.bindSplitters();
     window.addEventListener('pagehide', () => this.flush());
+  }
+
+  /** The selection tree fills the panel (the viewpoint list folds away), or shares it again. */
+  bigTree(on) {
+    if (on && !this.treeOpen) this.showTree(true);
+    $('rvTreeBox').classList.toggle('big', on);
+    $('rvListPane').classList.toggle('tree-big', on);
+    $('rvTreeBig').textContent = on ? '⤡' : '⤢';
+    $('rvTreeBig').title = on ? 'Give the viewpoint list its room back' : 'Let the selection tree fill the panel (the viewpoint list folds away)';
+    localStorage.setItem('reviewTreeBig', on ? '1' : '0');
+  }
+
+  /** Drag the line above the selection tree to make it taller or shorter (kept for next time). */
+  bindTreeGrip() {
+    const box = $('rvTreeBox'), grip = $('rvTreeGrip'), pane = $('rvListPane');
+    const saved = Number(localStorage.getItem('reviewTreeH'));
+    if (saved > 0) { box.style.setProperty('--rv-tree-h', `${saved}px`); box.classList.add('sized'); }
+    if (localStorage.getItem('reviewTreeBig') === '1') this.bigTree(true);
+    grip.onpointerdown = (e) => {
+      if (!this.treeOpen) this.showTree(true);
+      if (box.classList.contains('big')) this.bigTree(false);
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      grip.classList.add('dragging');
+      const bottom = box.getBoundingClientRect().bottom;
+      const most = pane.getBoundingClientRect().height - 120;
+      grip.onpointermove = (m) => {
+        const h = Math.round(Math.min(most, Math.max(140, bottom - m.clientY)));
+        box.style.setProperty('--rv-tree-h', `${h}px`);
+        box.classList.add('sized');
+        localStorage.setItem('reviewTreeH', String(h));
+      };
+      grip.onpointerup = () => { grip.onpointermove = null; grip.classList.remove('dragging'); };
+    };
+    grip.ondblclick = () => {
+      box.style.removeProperty('--rv-tree-h');
+      box.classList.remove('sized');
+      localStorage.removeItem('reviewTreeH');
+    };
+  }
+
+  /** Right-click on a review viewpoint: open, rename, move, update, copy, export or delete it. */
+  viewMenu(e, v) {
+    if (!v) return;
+    const shown = v === this.current;
+    showMenu(e, [
+      { label: 'Go to view', hint: shown ? 'V' : '', run: () => (shown ? this.backToSaved() : this.open(v.id)) },
+      '-',
+      { label: 'Rename', hint: 'F2', run: () => this.rename(v.id) },
+      { label: 'Move to folder…', run: () => this.moveToFolder(v) },
+      { label: 'Update to this view', hint: 'the camera and section shown now', disabled: !shown, run: () => this.updateCurrent() },
+      { label: 'Duplicate', run: () => this.duplicateView(v) },
+      { label: 'Export for Navisworks…', hint: 'this viewpoint only', run: () => this.exportXml(false, v) },
+      '-',
+      { label: 'Delete', hint: 'Ctrl+Z brings it back', danger: true, run: () => this.deleteView(v) },
+    ], v.name);
+  }
+
+  moveToFolder(v) {
+    const text = window.prompt('Folder for this viewpoint (empty: none; use / for a folder in a folder):', v.folder || '');
+    if (text == null) return;
+    const now = text.split('/').map((x) => x.trim()).filter(Boolean).join(' / ');
+    const was = v.folder || '';
+    if (now === was) return;
+    v.folder = now;
+    this.did('Move to folder', () => { v.folder = was; }, () => { v.folder = now; }, null);
+    this.save();
+    this.renderList();
+    if (v === this.current) this.renderDetail();
+  }
+
+  /** Right-click on a row of the selection tree (already selected): hide, show, zoom to, box around, properties. */
+  treeMenu(e, node) {
+    const n = this.tree.selected.size;
+    const what = n > 1 ? `${n.toLocaleString('en')} selected` : this.tree.rows.get(node)?.name || 'Object';
+    const state = this.tree.stateOfNode(node);
+    const row = this.tree.rows.get(node);
+    showMenu(e, [
+      { label: 'Hide', disabled: state === 'hide' && n === 1, run: () => this.tree.apply('hide') },
+      { label: 'See-through', disabled: state === 'ghost' && n === 1, run: () => this.tree.apply('ghost') },
+      { label: 'Unhide', hint: 'show as it is again', disabled: state === 'show' && n === 1, run: () => this.tree.apply('show') },
+      '-',
+      { label: 'Hide others', run: () => this.tree.apply('hide-others') },
+      { label: 'See-through others', run: () => this.tree.apply('ghost-others') },
+      { label: 'Show all', disabled: !this.tree.steps.length, run: () => this.tree.apply('all') },
+      '-',
+      { label: 'Zoom to', run: () => this.zoomToSelection() },
+      { label: 'Section box around', run: () => this.section.boxAround('selection') },
+      { label: 'Properties', run: () => this.showProps(node) },
+      row?.kids ? '-' : null,
+      row?.kids ? { label: row.open ? 'Close branch' : 'Open branch', run: () => this.tree.toggle(node) } : null,
+    ], what);
+  }
+
+  /** Turn the camera to the objects selected, keeping its direction. */
+  async zoomToSelection() {
+    try {
+      const b = await this.selectionBox();
+      if (!b) { this.toast('These objects have no shape to zoom to.', 4000); return; }
+      this.viewer.fitModelBox(b);
+      this.moved = true;
+      this.drawOverlay();
+      this.loader?.load({ quick: false });
+    } catch (e) { this.toast(e.message, 5000); }
   }
 
   togglePanels() {
@@ -1088,6 +1283,7 @@ export class ReviewScreen {
     const k = e.key.toLowerCase();
     if (e.key === 'Escape') {
       if (this.section.picking) { this.section.stopPicking(); return true; }
+      if (this.measure?.escape()) return true;
       if (this.pad?.tool) { this.setTool(null); return true; }
       if (this.viewer?.selectMode) {
         if (this.tree.clearSelection()) { $('rvProps').hidden = true; this.selectionChanged(); } else this.setTool(null);
@@ -1097,6 +1293,7 @@ export class ReviewScreen {
     }
     if (e.key === 'ArrowDown') { e.preventDefault(); this.move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); this.move(-1); } else if (k === 'v') this.backToSaved();
     else if (k === 'h') this.home();
+    else if (k === 'r' && this.measure) { if (this.measure.active) this.measure.stop(); else this.measure.start(); }
     else if (k === 'p' || k === 'b') this.section.key(e);
     else if (k === 'm') { $('rvShowMarkups').checked = !$('rvShowMarkups').checked; this.drawOverlay(); }
     else if (k === 'n') { const v = this.saveNew(); this.toast(`Saved as "${v.name}"`); }

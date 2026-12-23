@@ -7,6 +7,10 @@ import { ReviewScreen } from './review.js';
 import { UpdateDialog } from './update.js';
 import { propsHtml } from './props.js';
 import * as progress from './session.js';
+import { UndoStack } from './undo.js';
+import { AppendPanel } from './append.js';
+import { MeasureTool } from './measure.js';
+import { bindContextMenus } from './ctxmenu.js';
 
 const STATUSES = ['New', 'Active', 'Reviewed', 'Approved', 'Resolved'];
 // what became of a clash in the newer models
@@ -322,10 +326,15 @@ async function loadDoc() {
   afterLoader?.stop();
   viewer.clear();
   viewer.render();
+  clashUndo.clear();   // the steps of the file opened before
+  clashMeasure.reset();
   afterViewer?.clear();
   afterViewer?.render();
   await views.reset(doc.views);
   review.reset(doc);
+  appendPanel.reset();
+  appendPanel.poll();   // files appended before the page was loaded again stay appended
+  $('appendMenu').hidden = false;
   setScreen(state.screen);
   renderAfterSlot();
   // newer models may be open already (kept from the clash report opened before): checked again against this one
@@ -851,7 +860,13 @@ function initViewer() {
   // one Detail setting for every 3D view
   for (const s of document.querySelectorAll('select.detail-level')) bindDetailSelect(s);
   viewer = new Viewer3D($('canvas3d'));
+  viewer.useUndo(clashUndo);
   makeClashSection();
+  clashMeasure = new MeasureTool({
+    viewer: () => viewer, host: $('viewer'), button: $('btnClashMeasure'), unit: units, toast,
+    below: () => document.querySelector('#viewers > .viewer-tools'),
+    onStart: () => clashSection.stopPicking(),
+  });
   navLoader = new ViewLoader(viewer, 'clash', () => {
     const sec = clashSection.sceneExtra();
     if (isMulti()) return { clashes: state.picked, ...sec };
@@ -877,7 +892,7 @@ function initViewer() {
     beforeName: () => state.doc?.name || '',
     conflict: () => pollCompare(),
   };
-  views = new ViewsScreen({ toast, compare: compareHooks, doc: () => state.doc });
+  views = new ViewsScreen({ toast, compare: compareHooks, doc: () => state.doc, toReview: () => commentOnViewpoint().catch((e) => toast(e.message, 5000)) });
   review = new ReviewScreen({ toast, toggleFull, compare: compareHooks, onCount: (n) => { $('reviewCount').textContent = n ? String(n) : ''; } });
   updateModeButtons();
   viewer.on('render', renderLabels);
@@ -886,6 +901,33 @@ function initViewer() {
   window.__viewer = viewer;   // for the built-in self-test and browser checks
   window.__views = views;
   window.__review = review;
+}
+
+// ---------- files appended to the open one ----------
+
+let appendPanel = null;
+let clashMeasure = null;
+
+/** A file appended to the open one became ready, was taken away, or changed: the views that draw it load again. */
+function appendedChanged() {
+  if (!viewer) return;
+  if (navLoader.active) navLoader.load({ quick: false });
+  views.appendedChanged();
+  review.appendedChanged();
+}
+
+// ---------- undo ----------
+
+/** The steps to undo of the Clashes screen (moves of the view and section changes); Viewpoints and Review keep their own. */
+const clashUndo = new UndoStack();
+
+/** Undo the last step of the screen shown (redo: do the last undone step again). */
+function undoStep(redo) {
+  if (state.screen === 'review') { if (redo) review.redo(); else review.undo(); return; }
+  const stack = state.screen === 'views' ? views.history : clashUndo;
+  const s = redo ? stack.redo() : stack.undo();
+  if (!s) toast(redo ? 'Nothing to redo' : 'Nothing to undo');
+  else if (!s.view) toast(`${redo ? 'Done again' : 'Undone'}: ${s.label}`, 1500);
 }
 
 // ---------- full screen and comments ----------
@@ -1790,7 +1832,7 @@ function makeClashSection() {
   clashSection = new SectionTool({
     host: $('viewers'), seg: $('clashSecSeg'), below: () => document.querySelector('#viewers > .viewer-tools'),
     viewer: () => viewer, others: () => (comparing() && afterViewer ? [afterViewer] : []),
-    unit: units, bounds: () => state.doc?.bounds, toast,
+    unit: units, bounds: () => state.doc?.bounds, toast, undo: () => clashUndo,
     defaultBox: boxAroundClash,
     around: [
       { key: 'clash', label: 'Clash', title: 'A box around the clash (or the clashes shown together), with the space chosen below', none: 'Choose a clash first.', box: boxAroundClash },
@@ -1982,6 +2024,7 @@ function captureProgress() {
       section: clashSection?.capture() || null,
     },
     compare: compareState() !== 'none' && state.compare.status?.file ? { after: state.compare.status.file, view: state.compareView } : null,
+    appended: appendPanel.state(),
     views: views.state(),
     review: review.state(),
     reviewViews: review.views,
@@ -2083,6 +2126,14 @@ async function applyProgress(s) {
         }
       } catch { /* the newer file is opened by hand */ }
     }
+    // files appended to the NWD when the progress was saved, with their units and older copies
+    const want = (s.appended || []).filter((a) => a?.path && !appendPanel.list.some((x) => samePath(x.file, a.path)));
+    for (const a of want) {
+      try {
+        if ((await api.postJson('/api/exists', { path: a.path })).exists) await appendPanel.addPath(a.path, a);
+        else toast(`${a.path.split(/[\\/]/).pop()} was appended when the progress was saved, but it is no longer at ${a.path}.`, 8000);
+      } catch { /* appended by hand */ }
+    }
     const extra = merged.added || merged.replaced ? ` with ${merged.added + merged.replaced} review viewpoint${merged.added + merged.replaced === 1 ? '' : 's'} added or updated` : '';
     toast(`Carried on from the progress saved ${date(s.saved) || ''}${extra}.`, 5000);
   } catch (e) {
@@ -2093,6 +2144,7 @@ async function applyProgress(s) {
 // ---------- wiring ----------
 
 function bind() {
+  bindContextMenus();
   for (const id of ['btnOpen', 'btnOpen2', 'btnOpen3']) $(id).onclick = () => api.chooseFile().then(pollStatus, (e) => toast(e.message, 6000));
   $('btnHelp').onclick = () => $('helpDialog').showModal();
   for (const b of document.querySelectorAll('#modes button')) b.onclick = () => setScreen(b.dataset.mode);
@@ -2238,17 +2290,26 @@ function bind() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveProgress().catch((err) => toast(err.message, 6000)); return; }
     if (e.key === 'F1') { e.preventDefault(); $('helpDialog').showModal(); return; }
     if (typing || !state.doc || document.querySelector('dialog[open]')) return;
+    // Ctrl+Z undoes the last step of the screen, whatever it was; Ctrl+Y or Ctrl+Shift+Z does it again (Alt+← and Alt+→ too)
+    const zk = e.key.toLowerCase();
+    const undoKey = (e.ctrlKey || e.metaKey) && !e.altKey && (zk === 'z' || zk === 'y');
+    const altKey = e.altKey && !e.ctrlKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+    if (undoKey || altKey) {
+      e.preventDefault();
+      undoStep(altKey ? e.key === 'ArrowRight' : zk === 'y' || e.shiftKey);
+      return;
+    }
     if (state.screen === 'review') {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); review.undo(); return; }
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); review.redo(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (review.key(e)) return;
       if (e.key === 'Escape' && document.body.classList.contains('full-view')) toggleFull(false);
       return;
     }
-    // Esc: stop choosing a surface for the section first
+    // Esc: stop measuring, or choosing a surface for the section, first
     const sec = onClashScreen() ? clashSection : state.screen === 'views' ? views.section : null;
     if (e.key === 'Escape' && sec?.picking) { sec.stopPicking(); return; }
+    const ruler = onClashScreen() ? clashMeasure : state.screen === 'views' ? views.measure : null;
+    if (e.key === 'Escape' && ruler?.escape()) return;
     if (e.key === 'Escape' && document.body.classList.contains('full-view') && !(onClashScreen() && isMulti())) { toggleFull(false); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && onClashScreen()) { e.preventDefault(); pickAllShown(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2333,9 +2394,12 @@ function bind() {
     if (!document.fullscreenElement && document.body.classList.contains('full-view')) document.body.classList.remove('full-view');
   });
 
+  appendPanel = new AppendPanel({ toast, onChange: appendedChanged });
+  bindMenu('appendMenu');
   api.onHostMessage((msg) => {
     if (msg?.type === 'opening') pollStatus();
     else if (msg?.type === 'comparing') pollCompare();
+    else if (msg?.type === 'appending') appendPanel.poll();
     else if (msg?.type === 'saved') toast(`Saved ${msg.path}`, 5000);
     else if (msg?.type === 'error') toast(msg.message, 6000);
   });

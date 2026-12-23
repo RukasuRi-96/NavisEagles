@@ -1,6 +1,7 @@
 // The selection tree of the Review tab: the model's objects as Navisworks' Selection Tree lists them (model file,
 // level, category, family, type, element), loaded a branch at a time. Objects are selected here or in the view,
-// and hidden or made see-through with everything under them.
+// and hidden or made see-through with everything under them: a hidden row is greyed, as in Navisworks. Files
+// appended to the open one are listed after its own models.
 import * as api from './api.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -13,13 +14,22 @@ export class SelectionTree {
    * list: the &lt;ul&gt; to draw in. onChange(): the selection or what is hidden changed (draw the view again).
    * onFocus(node): show this object's properties.
    */
-  constructor({ list, onChange, onFocus, toast }) {
-    Object.assign(this, { list, onChange, onFocus, toast });
+  constructor({ list, onChange, onFocus, toast, undo, onMenu }) {
+    Object.assign(this, { list, onChange, onFocus, toast, undo, onMenu });
     this.reset();
     list.addEventListener('click', (e) => this.onClick(e));
     list.addEventListener('dblclick', (e) => {
       const li = e.target.closest('li[data-node]');
-      if (li) this.toggle(Number(li.dataset.node));
+      if (li && !e.target.closest('.st-eye')) this.toggle(Number(li.dataset.node));
+    });
+    list.addEventListener('contextmenu', (e) => {
+      const li = e.target.closest('li[data-node]');
+      if (!li) return;
+      e.preventDefault();
+      const node = Number(li.dataset.node);
+      // right-click on a row not selected selects it alone, as in Navisworks
+      if (!this.selected.has(node)) { this.select(node, false); this.anchor = node; this.render(); this.onChange?.(); }
+      this.onMenu?.(e, node);
     });
   }
 
@@ -52,6 +62,34 @@ export class SelectionTree {
     const row = { ...it, parent, depth, open: false, children: null, total: 0 };
     this.rows.set(it.node, row);
     return row;
+  }
+
+  /**
+   * The top of the tree again (a file was appended or taken away): rows already loaded keep their branches,
+   * selection and hiding; rows of a file taken away go.
+   */
+  async reloadRoots() {
+    if (!this.roots) return;
+    try {
+      const page = await this.fetchPage(-1, 0);
+      const keep = new Set(page.items.map((it) => it.node));
+      for (const n of this.roots) if (!keep.has(n)) this.dropRow(n);
+      this.roots = page.items.map((it) => {
+        const had = this.rows.get(it.node);
+        if (had) { Object.assign(had, { appended: it.appended, replaced: it.replaced, name: it.name }); return it.node; }
+        return this.addRow(it, -1, 0).node;
+      });
+      this.rootTotal = page.total;
+      this.render();
+    } catch (e) { this.toast(`The selection tree could not be read: ${e.message}`, 6000); }
+  }
+
+  dropRow(node) {
+    const r = this.rows.get(node);
+    if (!r) return;
+    for (const c of r.children || []) this.dropRow(c);
+    this.rows.delete(node);
+    this.selected.delete(node);
   }
 
   /** Load the next page of a node's children (all of the first page when none are loaded yet). */
@@ -97,6 +135,21 @@ export class SelectionTree {
     return best < 0 ? 'show' : this.steps[best].op;
   }
 
+  /** The appended file that replaces this row's model file in the views (null: none). */
+  replacedBy(row) {
+    for (let r = row; r; r = this.rows.get(r.parent)) if (r.replaced) return r.replaced;
+    return null;
+  }
+
+  /** The state of one node now: 'show', 'hide' or 'ghost'. */
+  stateOfNode(node) {
+    const row = this.rows.get(node);
+    if (!row) return 'show';
+    const last = new Map();
+    this.steps.forEach((s, i) => { if (s.nodes) for (const n of s.nodes) last.set(n, i); else last.set(null, i); });
+    return this.stateOf(row, last);
+  }
+
   render() {
     if (!this.roots) return;
     const last = new Map();
@@ -106,8 +159,13 @@ export class SelectionTree {
       if (r.more) return `<li class="st-more" data-more="${r.node}" ${pad}>Show ${Math.min(1000, r.left).toLocaleString('en')} more (${r.left.toLocaleString('en')} left)</li>`;
       const state = this.stateOf(r, last);
       const icon = r.file ? '▣' : r.geometry ? '◆' : '▤';
-      return `<li data-node="${r.node}" class="st-row${this.selected.has(r.node) ? ' selected' : ''}${state !== 'show' ? ` st-${state}` : ''}" ${pad} title="${esc(r.type)}">`
-        + `<span class="st-twisty">${r.kids ? (r.open ? '▾' : '▸') : ''}</span><span class="st-icon">${icon}</span><span class="st-name">${esc(r.name)}</span></li>`;
+      const replaced = this.replacedBy(r);
+      const title = replaced ? `Not drawn: ${replaced}, appended, has a newer copy of this model file (Append menu at the top to draw it again)` : r.type;
+      const tag = r.appended && r.depth === 0 ? `<span class="st-tag" title="Appended: ${esc(r.appended)}">appended</span>` : '';
+      const eye = state === 'hide' ? 'Unhide' : 'Hide';
+      return `<li data-node="${r.node}" class="st-row${this.selected.has(r.node) ? ' selected' : ''}${state !== 'show' ? ` st-${state}` : ''}${replaced ? ' st-hide st-replaced' : ''}" ${pad} title="${esc(title)}">`
+        + `<span class="st-twisty">${r.kids ? (r.open ? '▾' : '▸') : ''}</span><span class="st-icon">${icon}</span><span class="st-name">${esc(r.name)}</span>${tag}`
+        + `<button type="button" class="st-eye" data-eye="${state === 'hide' ? 'show' : 'hide'}" title="${eye} (right-click for more)" aria-label="${eye}">${state === 'hide' ? '◌' : '👁'}</button></li>`;
     });
     if (this.rootTotal > this.roots.length) html.push(`<li class="st-more muted">${(this.rootTotal - this.roots.length).toLocaleString('en')} more model files are not listed</li>`);
     this.list.innerHTML = html.join('');
@@ -124,6 +182,8 @@ export class SelectionTree {
     if (!li) return;
     const node = Number(li.dataset.node);
     if (e.target.closest('.st-twisty')) { this.toggle(node); return; }
+    const eye = e.target.closest('.st-eye');
+    if (eye) { this.apply(eye.dataset.eye, [node]); return; }
     if (e.shiftKey && this.anchor != null) {
       const rows = this.flat().filter((r) => !r.more);
       const a = rows.findIndex((r) => r.node === this.anchor), b = rows.findIndex((r) => r.node === node);
@@ -182,9 +242,10 @@ export class SelectionTree {
     target?.scrollIntoView({ block: 'nearest' });
   }
 
-  /** Hide, see-through or unhide the selection, or everything else; or show everything again. */
-  apply(action) {
-    const sel = [...this.selected];
+  /** Hide, see-through or unhide the selection (or nodes), or everything else; or show everything again. */
+  apply(action, nodes) {
+    const sel = nodes ? [...nodes] : [...this.selected];
+    const before = this.steps.slice();
     const need = () => { if (!sel.length) { this.toast('Select objects first: in the tree, or with ⬚ Select in the view.'); return false; } return true; };
     switch (action) {
       case 'hide': case 'ghost': case 'show':
@@ -204,6 +265,15 @@ export class SelectionTree {
     // a step for the whole model makes the ones before it count for nothing
     const whole = this.steps.map((s) => s.nodes).lastIndexOf(null);
     if (whole > 0) this.steps = this.steps.slice(whole);
+    const after = this.steps.slice();
+    const labels = { hide: 'Hide', ghost: 'See-through', show: 'Unhide', 'hide-others': 'Hide others', 'ghost-others': 'See-through others', all: 'Show all' };
+    this.undo?.()?.push({ label: labels[action], undo: () => this.setSteps(before), redo: () => this.setSteps(after) });
+    this.render();
+    this.onChange?.();
+  }
+
+  setSteps(steps) {
+    this.steps = steps.slice();
     this.render();
     this.onChange?.();
   }

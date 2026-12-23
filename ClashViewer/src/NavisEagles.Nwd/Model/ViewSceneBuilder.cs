@@ -65,6 +65,16 @@ public sealed class ViewRequest
     /// </summary>
     public double FrameScale { get; init; } = 1;
     public double[]? FrameOffset { get; init; }
+
+    /// <summary>The same view of another file drawn with this one: its frame, and what is hidden or selected in it.</summary>
+    public ViewRequest ForFile(double frameScale, double[]? frameOffset, VisibilityStep[]? visibility, int[]? selectNodes) => new()
+    {
+        Position = Position, Direction = Direction, Up = Up, Orthographic = Orthographic, Fov = Fov, Height = Height,
+        Aspect = Aspect, Planes = Planes, BoxMin = BoxMin, BoxMax = BoxMax, AroundMin = AroundMin, AroundMax = AroundMax,
+        ItemsOnly = ItemsOnly, Budget = Budget, MinSize = MinSize, Skip = Skip, SelectedOnly = SelectedOnly,
+        Origin = Origin ?? Position, FrameScale = frameScale, FrameOffset = frameOffset,
+        Visibility = visibility, SelectNodes = selectNodes,
+    };
 }
 
 /// <summary>

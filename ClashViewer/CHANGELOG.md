@@ -4,6 +4,36 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.12.0
+
+### Undo anything
+- **Ctrl + Z** (or ⤺) now undoes the last thing you did, whatever it was: a move of the view, a change to the section planes or box, and in Review a markup, a comment, hiding objects, or renaming, moving or deleting a viewpoint. **Ctrl + Y** does it again. Each tab keeps its own steps.
+
+### Compass
+- North, east, south and west at the bottom right of every 3D view, as in Navisworks and Revit. North is the model's +Y. Click a letter to face that way.
+
+### Measure
+- **📏 Measure** in every 3D view (or **R**): *Point to point* gives the distance between two points, with how far apart they are along X, Y and Z; *Surface to surface* gives the distance between two surfaces, square to the first, and says when they aren't parallel.
+- Clicks snap to the corners and edges of objects. You can still drag to turn the view between the two clicks. Measurements stay until *Clear*; **Esc** stops measuring.
+
+### Append an NWC or NWD
+- **＋ Append** (top bar) adds NWC or NWD files to the open NWD, as Navisworks' *Append*, for example to check your latest NWC export against the consultant's NWD. You can also drop NWC files on the window.
+- When it holds a newer copy of one of the NWD's model files (same file name), the NWD's older copy is hidden. Untick *Hide the open file's older copy* to see both.
+- Appended files show in Review, Viewpoints and the Navisworks view, and at the end of the selection tree. If one lands in the wrong place or size, pick its *Units* in the Append menu. A progress file appends them again.
+
+### Right-click menus
+- **Review viewpoints:** rename, move to a folder, update to the view shown, duplicate, export, delete. Ctrl + Z brings a deleted viewpoint back.
+- **Selection tree:** hide, see-through, hide others, zoom to, section box around, properties.
+- **Viewpoints tab:** go to the view, or edit a copy in Review. The NWD's own viewpoints can't be changed.
+- The browser's own menu (Back, Reload…) no longer appears.
+
+### Selection tree
+- Hidden objects are greyed, as in Navisworks; see-through ones are lighter. The **👁** at the end of a row hides or shows it at once.
+- Drag the line above the tree to make it taller, or **⤢** to let it fill the panel.
+
+### Section panel
+- The small panel now has **Align to surface**. *View* and *Whole model* are only in the full panel (▢).
+
 ## 0.11.0
 
 ### One section tool in every tab

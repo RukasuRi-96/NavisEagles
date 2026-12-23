@@ -1,6 +1,7 @@
 // The 3D view: perspective or orthographic cameras like Navisworks, section planes and boxes,
 // clash items in red and green, and the rest of the model in grey or in its own colours.
 import * as THREE from 'three';
+import { UndoStack } from './undo.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { MOTION_STEPS, buildBatches, shapeBox } from './stream.js';
 import { PageModel } from './pages.js';
@@ -229,6 +230,7 @@ export class Viewer3D {
       this.bindZoom(canvas);
       this.bindFlying();
       this.bindHistory();
+      this.bindCompass();
       new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
       this.resize();
     }
@@ -977,6 +979,15 @@ export class Viewer3D {
 
   /** The surface under a spot on the canvas (CSS pixels): { point, normal } in model coordinates, the normal facing the camera; null for none. */
   surfaceAt(x, y) {
+    const h = this.hitAt(x, y);
+    return h && { point: h.point, normal: h.normal };
+  }
+
+  /**
+   * The model under a spot of the view (null: nothing): the point and the surface's normal facing the camera,
+   * and the corners of the triangle hit, in model coordinates (to snap a measurement to an edge or corner).
+   */
+  hitAt(x, y) {
     const ray = new THREE.Raycaster();
     this.camera.updateMatrixWorld();
     ray.setFromCamera(new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1), this.camera);
@@ -987,7 +998,18 @@ export class Viewer3D {
     if (!hit?.face) return null;
     const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
     if (n.dot(ray.ray.direction) > 0) n.negate();
-    return { point: this.world(hit.point), normal: [n.x, n.y, n.z] };
+    let tri = hit.tri;
+    if (!tri && hit.face.a != null) {
+      const pos = hit.object.geometry.attributes.position;
+      const m = hit.object.matrixWorld.clone();
+      if (hit.instanceId != null && hit.object.isInstancedMesh) {
+        const im = new THREE.Matrix4();
+        hit.object.getMatrixAt(hit.instanceId, im);
+        m.multiply(im);
+      }
+      tri = [hit.face.a, hit.face.b, hit.face.c].map((i) => new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(m));
+    }
+    return { point: this.world(hit.point), normal: [n.x, n.y, n.z], corners: tri ? tri.map((v) => this.world(v)) : null };
   }
 
   /** What the view turns around and looks at (model coordinates), and the camera's direction. */
@@ -1120,37 +1142,137 @@ export class Viewer3D {
     return best;
   }
 
+  // ---------- the compass ----------
+
+  /**
+   * North, east, south and west on a ring in the corner, as Navisworks' and Revit's view cube show them: the top
+   * of the ring is the way the view faces, and it flattens as the view tilts towards the horizon. North is the
+   * model's +Y, as Navisworks shows it unless a file sets another. Clicking a letter turns the view to face that way.
+   */
+  bindCompass() {
+    const host = this.canvas.parentElement;
+    if (!host) return;
+    const el = document.createElement('div');
+    el.className = 'compass';
+    el.title = 'Compass: north is the model\'s +Y (Navisworks\' usual north). Click a letter to face that way.';
+    el.innerHTML = `<svg viewBox="-42 -42 84 84" width="84" height="84" aria-hidden="true">
+      <ellipse class="c-ring" cx="0" cy="0" rx="26" ry="26"/>
+      <path class="c-north" d=""/>
+      ${['N', 'E', 'S', 'W'].map((t) => `<g class="c-dir" data-dir="${t}"><circle r="8.5"/><text text-anchor="middle" dominant-baseline="central">${t}</text></g>`).join('')}
+    </svg>`;
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', (e) => {
+      const g = e.target.closest?.('[data-dir]');
+      if (g) this.face({ N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir]);
+    });
+    host.appendChild(el);
+    this.compass = {
+      el, ring: el.querySelector('.c-ring'), north: el.querySelector('.c-north'),
+      dirs: [...el.querySelectorAll('.c-dir')].map((g) => ({ g, w: { N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir] })),
+      key: '',
+    };
+    this.on('render', () => this.updateCompass());
+  }
+
+  /** The way the view faces on the ground (unit [x, y]), and how flat the ground looks (1: from straight above). */
+  heading() {
+    const cam = this.camera;
+    const r = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+    let fx = -r.y, fy = r.x;   // the screen's right turned a quarter: ahead, on the ground
+    let l = Math.hypot(fx, fy);
+    if (l < 1e-3) {
+      const d = cam.getWorldDirection(new THREE.Vector3());
+      fx = d.x; fy = d.y; l = Math.hypot(fx, fy) || 1;
+    }
+    const d = cam.getWorldDirection(new THREE.Vector3());
+    return { f: [fx / l, fy / l], flat: Math.max(0.5, Math.min(1, Math.abs(d.z))) };
+  }
+
+  updateCompass() {
+    const c = this.compass;
+    if (!c || !this.camera) return;
+    const { f, flat } = this.heading();
+    const key = `${f[0].toFixed(3)},${f[1].toFixed(3)},${flat.toFixed(3)}`;
+    if (key === c.key) return;
+    c.key = key;
+    const R = 26;
+    const at = (w) => {
+      // across: along the screen's right (f turned back a quarter); up: along f
+      const x = w[0] * f[1] - w[1] * f[0];
+      const y = w[0] * f[0] + w[1] * f[1];
+      return [R * x, -R * y * flat];
+    };
+    c.ring.setAttribute('ry', String(R * flat));
+    for (const d of c.dirs) {
+      const [x, y] = at(d.w);
+      d.g.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+    }
+    const [nx, ny] = at([0, 1]);
+    const l = Math.hypot(nx, ny) || 1;
+    const px = -ny / l * 4, py = nx / l * 4;
+    c.north.setAttribute('d', `M ${(nx * 0.62).toFixed(1)} ${(ny * 0.62).toFixed(1)} L ${px.toFixed(1)} ${py.toFixed(1)} L ${(-px).toFixed(1)} ${(-py).toFixed(1)} Z`);
+  }
+
+  /** Turn the view about the vertical, around the point it turns about, until it faces w ([x, y] on the ground). */
+  face(w) {
+    if (!this.controls || this.going) return;
+    this.noteStart();
+    const { f } = this.heading();
+    let yaw = Math.atan2(w[1], w[0]) - Math.atan2(f[1], f[0]);
+    while (yaw > Math.PI) yaw -= 2 * Math.PI;
+    while (yaw < -Math.PI) yaw += 2 * Math.PI;
+    if (Math.abs(yaw) < 1e-4) return;
+    // a quarter of a second, however fast frames come; the turn is noted as one step when it ends
+    const start = performance.now(), TIME = 250;
+    let done = 0;
+    clearTimeout(this.idleTimer);
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - start) / TIME);
+      const eased = t < 1 ? 1 - (1 - t) * (1 - t) : 1;
+      this.turn(yaw * (eased - done), 0);
+      done = eased;
+      this.emit('moved');
+      if (t < 1) requestAnimationFrame(tick);
+      else { clearTimeout(this.idleTimer); this.emit('idle'); }
+    };
+    tick();
+  }
+
   // ---------- going back to an earlier view ----------
 
   /**
-   * Each view the camera settles on is kept, so a slip of the mouse can be undone: Back returns to the view
-   * before, Forward goes on again (up to 60 views). A screen showing something else (another clash) calls
-   * resetHistory, since the views of the last one would show nothing of it.
+   * Each view the camera settles on is kept, so a slip of the mouse can be undone: each move is a step in the
+   * screen's list of steps to undo (Ctrl+Z, ⤺), with its section changes, markups and hiding. Another file shown
+   * calls resetHistory, since the views of the last one would show nothing of it.
    */
   bindHistory() {
-    this.history = { back: [], forward: [], current: null };
+    this.history = { current: null };
+    // the steps to undo: this view's own, until a screen gives it the one list of all its steps (useUndo)
+    this.undo = new UndoStack({ flush: () => this.noteView() });
     const bar = document.createElement('div');
     bar.className = 'view-history';
-    bar.innerHTML = '<button type="button" class="tool" data-go="back" title="Back to the previous view (Ctrl+Z)" disabled>⤺</button>'
-      + '<button type="button" class="tool" data-go="forward" title="Forward to the next view (Ctrl+Y)" disabled>⤻</button>';
+    bar.innerHTML = '<button type="button" class="tool" data-go="back" title="Undo (Ctrl+Z): the last move of the view, section change, markup or hiding" disabled>⤺</button>'
+      + '<button type="button" class="tool" data-go="forward" title="Redo (Ctrl+Y)" disabled>⤻</button>';
     bar.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-go]');
       if (b) this.goView(b.dataset.go === 'back' ? -1 : 1);
     });
     bar.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.historyBar = bar;
+    // the view before a move: kept as it starts, so the first move after another file or clash is shown is a step too
+    const holder = this.canvas.parentElement;
+    holder?.addEventListener('pointerdown', () => this.noteStart(), { capture: true });
+    holder?.addEventListener('wheel', () => this.noteStart(), { capture: true, passive: true });
     this.canvas.parentElement?.appendChild(bar);
-    this.historyKeys = true;   // a screen with its own Ctrl+Z (Review) turns this off and asks goView itself
-    window.addEventListener('keydown', (e) => {
-      if (!this.historyKeys || this.noFly || !(e.ctrlKey || e.metaKey || e.altKey)) return;
-      if (e.target?.closest?.('input, select, textarea, [contenteditable]') || document.querySelector('dialog[open]') || !this.shown()) return;
-      const k = e.key.toLowerCase();
-      const step = e.altKey ? (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0)
-        : k === 'z' ? (e.shiftKey ? 1 : -1) : k === 'y' ? 1 : 0;
-      if (!step) return;
-      e.preventDefault();
-      this.goView(step);
-    });
+    this.undo.on(() => this.historyChanged());
+  }
+
+  /** Keep this view's moves in a screen's list of steps to undo (with its section changes, markups and so on). */
+  useUndo(stack) {
+    this.undo = stack;
+    stack.flush = () => this.noteView();
+    stack.on(() => this.historyChanged());
+    this.historyChanged();
   }
 
   /** The view shown now, in model coordinates (the view's own origin changes when another model is shown). */
@@ -1191,43 +1313,39 @@ export class Viewer3D {
     return len(off) < 1e-6 * reach;
   }
 
-  /** Keep the view shown now, once the camera has settled (any earlier view goes onto the Back list). */
+  /** Keep the view shown now, once the camera has settled: the move from the one before is a step to undo. */
   noteView() {
     const h = this.history;
     if (!h || !this.controls || this.going) return;
     const s = this.viewState();
     if (h.current && this.sameView(s, h.current)) { h.current = s; return; }   // keep its turning point up to date
-    if (h.current) {
-      h.current.time = performance.now();
-      h.back.push(h.current);
-      if (h.back.length > 60) h.back.shift();
-    }
+    const prev = h.current;
     h.current = s;
-    h.forward = [];
-    this.historyChanged();
+    // a view that follows another (side by side) does not keep moves of its own
+    if (prev && !this.noFly) this.undo?.push({ label: 'View', view: true, undo: () => this.applyView(prev), redo: () => this.applyView(s) });
   }
 
+  /** A move begins: the view it starts from is the one to go back to (when none is kept yet). */
+  noteStart() {
+    const h = this.history;
+    if (h && !h.current && this.controls && this.hasOrigin && !this.going) h.current = this.viewState();
+  }
+
+  /** Another model in this view: its earlier views would show nothing of it, so they are no longer steps to undo. */
   resetHistory() {
     if (!this.history) return;
-    this.history = { back: [], forward: [], current: null };
-    this.historyChanged();
+    this.history.current = null;
+    this.undo?.drop((st) => st.view);
   }
 
-  /** When the step Back would undo was made (0: there is none), to weigh against other steps to undo. */
-  get lastViewChange() { return this.history?.back.at(-1)?.time || 0; }
-
-  canGoView(step) { return !!this.history && (step < 0 ? this.history.back : this.history.forward).length > 0; }
-
-  /** Back (-1) or forward (1) one view; false when there is none. */
+  /** Undo (-1) or redo (1) a step of this view's screen; false when there is none. */
   goView(step) {
-    const h = this.history;
-    if (!h || !this.canGoView(step)) return false;
-    this.noteView();   // a move that has not settled yet counts as a view of its own
-    const from = step < 0 ? h.back : h.forward, to = step < 0 ? h.forward : h.back;
-    h.current.time = performance.now();
-    to.push(h.current);
-    h.current = from.pop();
-    const s = h.current;
+    if (!this.undo) return false;
+    return !!(step < 0 ? this.undo.undo() : this.undo.redo());
+  }
+
+  /** Put back a view kept by noteView. */
+  applyView(s) {
     this.going = true;
     try {
       this.switchCamera(s.ortho ? this.ortho : this.persp);
@@ -1241,21 +1359,20 @@ export class Viewer3D {
       this.controls.update();
       this.applying = false;
       this.pivot = s.pivot ? this.local(s.pivot) : null;
+      this.history.current = s;
       this.render();
       this.emit('moved');
       this.emit('idle');
     } finally {
       this.going = false;
     }
-    this.historyChanged();
-    return true;
   }
 
   historyChanged() {
     const bar = this.historyBar;
     if (bar) {
-      bar.querySelector('[data-go=back]').disabled = !this.canGoView(-1);
-      bar.querySelector('[data-go=forward]').disabled = !this.canGoView(1);
+      bar.querySelector('[data-go=back]').disabled = !this.undo?.back.length;
+      bar.querySelector('[data-go=forward]').disabled = !this.undo?.forward.length;
     }
     this.emit('history');
   }
@@ -1332,6 +1449,8 @@ export class Viewer3D {
   click(e) {
     const r = this.canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
+    // a tool that takes clicks (measuring): the view still turns with a drag
+    if (this.clickHook?.(x, y, e)) return;
     if (this.selectMode) {
       // select mode: the object under the mouse is picked (and the view turns around the spot clicked)
       const hit = this.rayHit(x, y);
@@ -1488,6 +1607,7 @@ export class Viewer3D {
     const ortho = cam === this.ortho;
     const u = this.unit;
     const size = ortho ? this.halfHeight / cam.zoom : Math.max(0.5 * u, ahead);
+    this.noteStart();
     this.flight = { speed: Math.min(40 * u, Math.max(0.6 * u, size * 0.6)), last: performance.now(), start: performance.now() };
     this.pivot = null;
     this.lookFromEye = true;

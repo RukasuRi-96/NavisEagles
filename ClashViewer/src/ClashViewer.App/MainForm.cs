@@ -222,6 +222,13 @@ public sealed class MainForm : Form
         Post(new { type = "comparing" });
     }
 
+    void Append(string path)
+    {
+        lastFolder = Path.GetDirectoryName(path);
+        var why = api.AppendFile(path);
+        Post(why == null ? new { type = "appending" } : new { type = "error", message = why });
+    }
+
     void Post(object message)
     {
         if (web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, ViewerApi.JsonOptions));
@@ -298,7 +305,7 @@ public sealed class MainForm : Form
                 using (var dlg = new OpenFileDialog
                 {
                     Title = "Open a Navisworks file",
-                    Filter = "Navisworks files (*.nwd)|*.nwd|All files (*.*)|*.*",
+                    Filter = "Navisworks files (*.nwd;*.nwc)|*.nwd;*.nwc|All files (*.*)|*.*",
                     InitialDirectory = lastFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 })
                 {
@@ -316,6 +323,21 @@ public sealed class MainForm : Form
                     if (dlg.ShowDialog(this) == DialogResult.OK) OpenAfter(dlg.FileName);
                 }
                 break;
+            case "append":
+                using (var dlg = new OpenFileDialog
+                {
+                    Title = "Append a Navisworks file to the one open",
+                    Filter = "Navisworks files (*.nwc;*.nwd)|*.nwc;*.nwd|All files (*.*)|*.*",
+                    Multiselect = true,
+                    InitialDirectory = lastFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                })
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK) foreach (var f in dlg.FileNames) Append(f);
+                }
+                break;
+            case "appendPath" when path != null && File.Exists(path):
+                Append(path);
+                break;
             case "openAfterPath" when path != null && File.Exists(path):
                 OpenAfter(path);
                 break;
@@ -332,8 +354,11 @@ public sealed class MainForm : Form
                 break;
             case "drop":
                 var files = e.AdditionalObjects?.OfType<CoreWebView2File>().Select(f => f.Path).ToList() ?? new();
-                var nwd = files.FirstOrDefault(f => f.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase)) ?? files.FirstOrDefault();
-                if (nwd != null) Open(nwd);
+                var nwd = files.FirstOrDefault(f => f.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase));
+                var nwcs = files.Where(f => f.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase)).ToList();
+                // NWC files dropped on an open NWD are appended to it, as Navisworks does; an NWD opens in its place
+                if (nwd == null && nwcs.Count > 0 && api.Document != null) foreach (var f in nwcs) Append(f);
+                else if ((nwd ?? files.FirstOrDefault()) is { } first) Open(first);
                 break;
         }
     }

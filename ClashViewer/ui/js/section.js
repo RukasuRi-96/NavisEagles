@@ -103,6 +103,7 @@ export class SectionTool {
    * unit(): model units per metre; bounds(): the model's { min, max }.
    * onChange({ reload, live }): the cut changed. reload: load what it uncovers; live: it is being dragged.
    * onEdit(): the person changed the cut (not set() from a viewpoint). onPickStart(): a surface is to be clicked.
+   * undo(): the screen's list of steps to undo, where each change of the cut is kept.
    * defaultBox(): the box when Box is chosen with none yet (else one around what the view looks at).
    * around: [{ key, label, title, box() }]: more "Box around" choices (the clash, the selection), box() giving a
    * box (or a promise of one), or null when there is nothing to put it around.
@@ -112,6 +113,7 @@ export class SectionTool {
   constructor(opts) {
     this.opts = { others: () => [], below: () => null, onEdit() {}, onPickStart() {}, hint() {}, toast() {}, around: [], ...opts };
     this.sec = emptySection();
+    this.committed = this.stateKey();   // the cut as it was before the next change (a step to undo)
     this.mini = true;
     this.picking = false;
     this.attached = new Set();
@@ -218,9 +220,38 @@ export class SectionTool {
     this.opts.onChange({ reload, live: false });
   }
 
-  /** The person changed the cut. */
+  /** The person changed the cut: a step to undo. */
   changed(reload, whole = false) {
     this.apply({ reload, whole });
+    this.opts.onEdit();
+    this.render();
+    this.noteStep();
+  }
+
+  /** The cut as it is now, to tell a change (the panel and gizmo apart). */
+  stateKey() { return JSON.stringify([this.sec.mode, captureSection(this.sec)]); }
+
+  /** Keep the change since the last step as a step to undo (Ctrl+Z puts the cut back as it was). */
+  noteStep() {
+    const before = this.committed, after = this.stateKey();
+    if (before === undefined || before === after) { this.committed = after; return; }
+    const was = JSON.parse(before), now = JSON.parse(after);
+    this.committed = after;
+    this.opts.undo?.()?.push({
+      label: 'Section',
+      undo: () => this.restoreStep(was),
+      redo: () => this.restoreStep(now),
+    });
+  }
+
+  restoreStep([mode, section]) {
+    this.stopPicking();
+    const panel = this.sec.panel;
+    this.sec = sectionFrom(section, this.sec);
+    if (mode === 'off' || !section) this.sec.mode = 'off';
+    this.sec.panel = panel;
+    this.committed = this.stateKey();
+    this.apply({ reload: true, whole: true });
     this.opts.onEdit();
     this.render();
   }
@@ -231,6 +262,7 @@ export class SectionTool {
     this.sec = sectionFrom(section, this.sec);
     this.apply({ reload, whole: true });
     this.render();
+    this.committed = this.stateKey();
   }
 
   /** Back to no cut, the panel closed (a file was opened). */
@@ -239,6 +271,7 @@ export class SectionTool {
     this.sec = emptySection();
     for (const v of this.views()) { v.setPlaneGizmo(null); v.setSections([], null); v.setBoxEditing(false); }
     this.render();
+    this.committed = this.stateKey();
   }
 
   /** The saved form of the cut (null: none), and whether the panel is open. */
@@ -417,8 +450,10 @@ export class SectionTool {
     this.el.style.top = below && below.offsetHeight ? `${below.offsetTop + below.offsetHeight + 6}px` : '';
   }
 
+  /** The "Box around" buttons: the screen's own choices, and (in the whole panel) the view and the whole model. */
   aroundButtons(small) {
-    const list = [...this.opts.around, { key: 'view', label: 'View', title: 'A box around what the view looks at' }, { key: 'model', label: 'Whole model', title: 'A box round the whole model' }];
+    const list = small ? this.opts.around
+      : [...this.opts.around, { key: 'view', label: 'View', title: 'A box around what the view looks at' }, { key: 'model', label: 'Whole model', title: 'A box round the whole model' }];
     return list.map((a) => `<button class="tool${small ? ' small-tool' : ''}" data-around="${esc(a.key)}" title="${esc(a.title || '')}">${esc(a.label)}</button>`).join('');
   }
 
@@ -443,7 +478,10 @@ export class SectionTool {
       mini.innerHTML = s.planes.map((p, i) => `<button class="sec-tab${p?.enabled ? ' on' : ''}${p && !p.enabled ? ' off' : ''}" data-slot="${i}" aria-pressed="${i === s.active}" title="Plane ${i + 1}">${i + 1}</button>`).join('')
         + `<span class="seg"><button class="tool" data-gz="move" aria-pressed="${s.gizmo === 'move'}" title="Drag the arrow to move the plane">Move</button><button class="tool" data-gz="rotate" aria-pressed="${s.gizmo === 'rotate'}" title="Drag a ring to turn the plane">Rotate</button></span>`;
     } else if (this.mini) {
-      mini.innerHTML = `<span class="muted small">Around</span>${this.aroundButtons(true)}`;
+      // what is used most: around the clash or the selection, and laying the box on a surface
+      const around = this.aroundButtons(true);
+      mini.innerHTML = (around ? `<span class="muted small">Around</span>${around}` : '')
+        + `<button class="tool small-tool" data-r="alignBoxMini" aria-pressed="${this.picking}" title="Click a surface of the model: the box turns so that a face lies on it, cutting away the side you look from (Esc: cancel)">Align to surface</button>`;
     }
     for (const b of this.el.querySelectorAll('[data-handles]')) b.setAttribute('aria-pressed', String(b.dataset.handles === Viewer3D.handleStyle));
     if (s.mode === 'box' && !this.mini) {
@@ -562,6 +600,7 @@ export class SectionTool {
       if (gz && !gz.disabled) { this.setGizmoMode(gz.dataset.gz); return; }
       const ar = e.target.closest('[data-around]');
       if (ar) { this.boxAround(ar.dataset.around); return; }
+      if (e.target.closest('[data-r="alignBoxMini"]')) { if (this.picking) this.stopPicking(); else if (this.sec.box) this.startPicking(); return; }
       const h = e.target.closest('[data-handles]');
       if (h) { e.preventDefault(); Viewer3D.handleStyle = h.dataset.handles; this.render(); }
     });

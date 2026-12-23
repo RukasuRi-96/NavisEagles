@@ -29,6 +29,14 @@
         <button class="btn small-btn" id="btnAfterClose" title="Close the newer models">✕</button>
       </div>
     </div>
+    <div class="menu" id="appendMenu" hidden>
+      <button id="btnAppend" class="btn" aria-haspopup="true" aria-expanded="false">＋ Append <span id="appendCount" class="count"></span>▾</button>
+      <div class="menu-list append-list" role="menu" hidden>
+        <div class="ap-intro small">NWC or NWD files drawn with the open file, as Navisworks' <i>Append</i>: check your latest NWC export in place. A model file of the open NWD that an appended file has a newer copy of is hidden.</div>
+        <div id="appendItems"></div>
+        <button class="btn primary small-btn" id="btnAppendAdd" title="Choose NWC or NWD files to add to the model shown (or drop NWC files on the window)">Append an NWC or NWD…</button>
+      </div>
+    </div>
     <div class="spacer"></div>
     <div class="menu" id="exportMenu">
       <button id="btnExport" class="btn" disabled aria-haspopup="true" aria-expanded="false">Export ▾</button>
@@ -172,6 +180,7 @@
               <button class="tool" data-cmp="both" aria-pressed="false" title="The clash report's model and the newer model side by side, moving together (T switches)">Before &amp; after</button>
             </div>
             <button class="tool" id="btnFit" title="Zoom to the two items (F)">Fit items</button>
+            <button class="tool" id="btnClashMeasure" aria-pressed="false" title="Measure: the distance between two points or two surfaces">📏 Measure</button>
             <label class="tool select" id="aroundTool" title="How much of the model around the clash to show">
               Around
               <select id="contextMargin">
@@ -236,6 +245,7 @@
               <button class="tool" data-sec="planes" aria-pressed="false" title="Cut with up to six planes, as in Navisworks (P)">Planes</button>
               <button class="tool" data-sec="box" aria-pressed="false" title="Cut the model to a box (B)">Box</button>
             </div>
+            <button class="tool" id="btnViewMeasure" aria-pressed="false" title="Measure: the distance between two points or two surfaces">📏 Measure</button>
             <label class="tool check" title="Show the markups drawn on this viewpoint (M)"><input type="checkbox" id="showMarkups" checked> Markups</label>
             <label class="tool check" title="See through the model"><input type="checkbox" id="viewGhost"> See-through</label>
             <label class="tool select" title="How much of the model to load once the view stops moving. More detail shows more small objects but takes longer and needs more memory. All objects loads every object in view, however small. One setting for every 3D view.">Detail
@@ -276,7 +286,8 @@
         <div id="rvEmpty" class="no-results">No review viewpoints yet. Move to what you want to comment on, then save the view, draw a markup or write a comment.</div>
         <div class="results-foot muted small" id="rvFoot"></div>
         <div class="rv-tree" id="rvTreeBox">
-          <button class="rv-tree-head" id="rvTreeHead" aria-expanded="false" title="Show or hide the selection tree"><span class="caret">▸</span> Selection tree <span class="muted small" id="rvTreeCount"></span></button>
+          <div class="rv-tree-grip" id="rvTreeGrip" title="Drag to make the selection tree taller or shorter; double-click for the usual size"></div>
+          <button class="rv-tree-head" id="rvTreeHead" aria-expanded="false" title="Show or hide the selection tree"><span class="caret">▸</span> Selection tree <span class="muted small" id="rvTreeCount"></span><span class="rv-tree-big" id="rvTreeBig" role="button" title="Let the selection tree fill the panel (the viewpoint list folds away)">⤢</span></button>
           <div class="rv-tree-body" id="rvTreeBody" hidden>
             <div class="rv-tree-tools" role="group" aria-label="Hide and show">
               <button class="tool small-tool" data-vis="hide" title="Hide the selected objects">Hide</button>
@@ -287,7 +298,7 @@
               <button class="tool small-tool" data-vis="all" title="Show everything as it is again">Show all</button>
             </div>
             <ul id="rvTree" class="sel-tree" aria-label="Selection tree"></ul>
-            <div class="muted small st-help">Click to select; Ctrl+click adds, Shift+click a range. Double-click opens a branch.</div>
+            <div class="muted small st-help">Click to select; Ctrl+click adds, Shift+click a range. Double-click opens a branch. 👁 hides; right-click for more.</div>
           </div>
         </div>
       </aside>
@@ -304,6 +315,7 @@
             <span class="bar-label">Markup</span>
             <button class="tool" data-tool="" aria-pressed="true" title="Move around the model (Esc)">Move</button>
             <button class="tool" data-tool="select" aria-pressed="false" title="Select: click an object to see its properties; Ctrl+click adds more (S)">⬚ Select</button>
+            <button class="tool" id="rvMeasure" aria-pressed="false" title="Measure: the distance between two points or two surfaces (R)">📏 Measure</button>
             <button class="tool" data-tool="cloud" aria-pressed="false" title="Revision cloud: drag a box">☁ Cloud</button>
             <button class="tool" data-tool="arrow" aria-pressed="false" title="Arrow: drag from tail to head">➚ Arrow</button>
             <button class="tool" data-tool="line" aria-pressed="false" title="Line">╱ Line</button>
@@ -314,7 +326,7 @@
           </div>
           <div class="rv-colors" id="rvColors" role="group" aria-label="Markup colour"></div>
           <label class="tool select" title="Line width">Width <select id="rvThick"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option></select></label>
-          <button class="tool" id="rvUndo" title="Undo the last step: a markup drawn or rubbed out, or a move of the view (Ctrl+Z; Ctrl+Y goes forward again)">↶ Undo</button>
+          <button class="tool" id="rvUndo" title="Undo the last step, whatever it was: a markup, a comment, the section, hiding, a viewpoint change, or a move of the view (Ctrl+Z; Ctrl+Y does it again)">↶ Undo</button>
           <div class="seg rv-model" role="group" aria-label="Model shown" id="rvModelSeg" hidden>
             <span class="bar-label">Model</span>
             <button class="tool" data-model="before" aria-pressed="true" title="This file's model (T switches; the view and section stay)">Before</button>
@@ -360,8 +372,11 @@
       <li><b>Fly</b> with the keyboard: <b>W</b> / <b>S</b> forward and back, <b>A</b> / <b>D</b> left and right, <b>Q</b> / <b>E</b> down and up; hold <b>Shift</b> to go faster. The pace suits what is ahead when you start. Once flying, <b>Space</b> goes up and <b>Ctrl</b> down, and dragging turns the view from where you stand, as in a game, until you click a point on the model to turn round again.</li>
       <li><b>Click</b> an object, a clash dot or the clash point to orbit around that spot: a green dot shows the point the view turns around. Zoom in, click what you want to look at, then drag to orbit around it.</li>
       <li><b>C</b>: clash view, close up · <b>V</b>: the Navisworks view (press again to go back to it) · <b>F</b>: zoom to the two items (or to all the clashes shown together) · <b>P</b>: section planes on or off · <b>B</b>: section box on or off</li>
-      <li><b>Section › Box</b> cuts the model to a box around the clash, and the close-up then shows everything inside the box. Drag a blue arrow (or dot: <i>Handles</i>) on a face to move that face in or out, for example the top one to cut from the top down. <i>Box around</i> puts it round the clash (with the space chosen), <i>Item 1</i> or <i>Item 2</i>, what the view looks at, or the whole model. <b>Section › Planes</b> cuts with up to six planes, as in Review. The panel opens small: <b>▢</b> shows all of it, <b>×</b> closes it, and the cut stays until <i>Section › Off</i>.</li>
-      <li><b>Ctrl + Z</b> or <b>⤺</b>: back to the previous view, if you moved it by mistake · <b>Ctrl + Y</b> or <b>⤻</b>: forward again (also <b>Alt + ←</b> / <b>Alt + →</b>)</li>
+      <li><b>Section › Box</b> cuts the model to a box around the clash, and the close-up then shows everything inside the box. Drag a blue arrow (or dot: <i>Handles</i>) on a face to move that face in or out, for example the top one to cut from the top down. <i>Box around</i> puts it round the clash (with the space chosen), <i>Item 1</i> or <i>Item 2</i>; <i>Align to surface</i> turns it to lie on a surface you click. The whole panel (<b>▢</b>) also puts it round what the view looks at, or the whole model. <b>Section › Planes</b> cuts with up to six planes, as in Review. The panel opens small: <b>▢</b> shows all of it, <b>×</b> closes it, and the cut stays until <i>Section › Off</i>.</li>
+      <li><b>Ctrl + Z</b> or <b>⤺</b>: undo the last thing you did, whatever it was: a move of the view, a change to the section planes or box, and in Review a markup, a comment, hiding objects, or renaming, moving or deleting a viewpoint · <b>Ctrl + Y</b> or <b>⤻</b>: do it again (also <b>Alt + ←</b> / <b>Alt + →</b>). Each tab keeps its own steps.</li>
+      <li><b>Compass</b> (bottom right): north, east, south and west, as in Navisworks and Revit. North is the model's +Y, Navisworks' usual north. Click a letter to face that way.</li>
+      <li><b>📏 Measure</b>: <i>Point to point</i> gives the distance between two points you click, with how far apart they are along X, Y and Z; <i>Surface to surface</i> the distance between two surfaces, square to the first (it says so when they are not parallel). Clicks snap to the corners and edges of what is under the mouse (the marker turns square on a corner). You can drag to turn the view between the two clicks. Measurements stay until <i>Clear</i>; <b>Esc</b> stops measuring.</li>
+      <li><b>Right-click</b> a viewpoint or an object in the selection tree for what you can do with it.</li>
       <li>The Navisworks view loads the largest objects first; smaller ones appear when you stop moving or zoom in.</li>
     </ul>
     <h3>Saving your progress</h3>
@@ -395,10 +410,11 @@
     </ul>
     <h3>Review: your own comments, markups and section cuts</h3>
     <ul>
-      <li>Move to what you want to comment on, then <b>Save view</b> (or press <b>N</b>). Double-click a viewpoint in the list, or press <b>F2</b>, to rename it. Draw on it with <i>Cloud</i>, <i>Arrow</i>, <i>Line</i>, <i>Ellipse</i>, <i>Draw</i> and <i>Text</i>, pick a colour and width, and write comments with a status (New, Active, Approved, Resolved) on the right. A markup drawn on a view that is not saved yet saves it first, as in Navisworks. <i>Erase</i> rubs out a markup; <b>Ctrl + Z</b> undoes.</li>
+      <li>Move to what you want to comment on, then <b>Save view</b> (or press <b>N</b>). Double-click a viewpoint in the list, or press <b>F2</b>, to rename it; <b>right-click</b> it to rename, move it to a folder, update it to the view shown, copy, export or delete it (<b>Ctrl + Z</b> brings a deleted one back). Draw on it with <i>Cloud</i>, <i>Arrow</i>, <i>Line</i>, <i>Ellipse</i>, <i>Draw</i> and <i>Text</i>, pick a colour and width, and write comments with a status (New, Active, Approved, Resolved) on the right. A markup drawn on a view that is not saved yet saves it first, as in Navisworks. <i>Erase</i> rubs out a markup; <b>Ctrl + Z</b> undoes.</li>
       <li>While a markup tool is on, the left button draws; the middle or right button and the wheel still move the view. <b>Esc</b> goes back to moving around.</li>
       <li><b>⬚ Select</b>: click an object to see its properties, with its Element ID to copy; <b>Ctrl + click</b> adds more. Dragging still turns the view. <b>Esc</b> clears the selection, then goes back to moving around.</li>
-      <li><b>Selection tree</b> (click its heading under the viewpoints to show or hide it): model files, levels, categories, families, types and elements. Select in it (<b>Ctrl + click</b> adds, <b>Shift + click</b> a range), then <i>Hide</i>, <i>See-through</i>, <i>Unhide</i>, <i>Hide others</i>, <i>See-through others</i> or <i>Show all</i>.</li>
+      <li><b>Selection tree</b> (click its heading under the viewpoints to show or hide it): model files, levels, categories, families, types and elements. Select in it (<b>Ctrl + click</b> adds, <b>Shift + click</b> a range), then <i>Hide</i>, <i>See-through</i>, <i>Unhide</i>, <i>Hide others</i>, <i>See-through others</i> or <i>Show all</i>, or <b>right-click</b> a row for these and <i>Zoom to</i>, <i>Section box around</i> and <i>Properties</i>. The <b>👁</b> at the end of a row hides or shows it at once. Hidden objects are greyed in the tree, as in Navisworks; see-through ones are lighter. Drag the line above the tree to make it taller (double-click it for the usual size), or <b>⤢</b> to let it fill the panel.</li>
+      <li><b>R</b>: measure (as in every tab).</li>
       <li><b>Section › Planes</b>: up to six planes, each cutting at once. Each can be aligned to the top, bottom, front, back, left or right, to the view, or to a surface you click. Drag the blue arrow in the view to move the plane (or use the slider), switch to <i>Rotate</i> and drag a ring to turn it, and <i>Flip</i> keeps the other side.</li>
       <li><b>Section › Box</b>: a box around the view; drag a face's blue arrow (or dot) to move that face on its own. <i>Box around</i> puts it round the objects selected (<i>Selection</i>), what the view looks at, or the whole model. <i>Align to surface</i> turns the box to lie on a surface you click; <i>Square to model</i> turns it back.</li>
       <li><b>⌖ Bring here</b> puts the plane's arrow in the middle of the view when you can't find it. The section panel opens small, with the arrows in the view; <b>▢</b> shows all of it and <b>–</b> makes it small again. The same panel is in Clashes and Viewpoints.</li>
@@ -406,6 +422,13 @@
       <li><b>Export XML for Navisworks</b> saves the viewpoints with their comments, markups and section cuts as a Navisworks viewpoints file. Someone with Navisworks Manage or Simulate opens the NWD, right-clicks in <i>Saved Viewpoints</i>, chooses <i>Import Viewpoints</i>, and saves the NWD. <b>Import XML</b> reads such a file back, from this program or from Navisworks (<i>Export Viewpoints</i>).</li>
       <li><b>Detail</b> (in every 3D view, one setting for all) sets how much of the model loads once the view stops moving. A station model is too big to draw whole, so the largest objects in view load first: <i>High</i> is the usual, and <i>Highest</i> loads more. <i>All objects</i> loads every object in view, however small, in steps, largest first; on a whole station it can take a minute and needs a good graphics card, and a section box keeps it to a part of the model. When objects are left out, the line at the bottom of the view says how many, with <b>Show all</b>.</li>
       <li>The review is kept on this computer for each NWD, and stays when the NWD is updated.</li>
+    </ul>
+    <h3>Appending an NWC or NWD</h3>
+    <ul>
+      <li><b>＋ Append</b> (top bar) adds NWC or NWD files to the model shown, as Navisworks' <i>Append</i>: for example your latest NWC export from Revit next to the consultant's NWD, to check it before sending it. You can also drop NWC files on the window.</li>
+      <li>When the appended file has a newer copy of one of the NWD's model files (the same file name), the NWD's older copy is hidden, so you see only the new one; untick <i>Hide the open file's older copy</i> to see both. Hidden model files are greyed in the selection tree.</li>
+      <li>Appended files are drawn in Review, Viewpoints and the Navisworks view of Clashes, listed at the end of the selection tree, and can be selected, hidden and measured like the NWD's own objects. They are not used to check clashes (that is <i>Newer model</i>).</li>
+      <li>The appended file is lined up with the NWD by its units. If it lands in the wrong place or size, choose its <i>Units</i> in the Append menu. A saved progress file appends the same files again.</li>
     </ul>
     <h3>Screen size</h3>
     <ul>
