@@ -64,6 +64,8 @@ static int Info(string file)
     using var doc = Load(file, true);
     Console.WriteLine($"Objects {doc.Tree.Count:N0}, models {doc.Tree.ModelFiles().Count}, fragments {doc.Fragments?.Count:N0}, geometry blobs {doc.Geometry?.Count:N0}");
     Console.WriteLine("Timings: " + string.Join(", ", doc.Timings.Select(kv => $"{kv.Key} {kv.Value:0.00}s")));
+    var views = doc.Views.All;
+    Console.WriteLine($"Viewpoints {views.Count:N0}: {views.Count(v => v.Planes.Count > 0):N0} with section planes, {views.Count(v => v.Redlines.Count > 0):N0} with markups, {views.Count(v => v.Comments.Count > 0):N0} with comments");
     Console.WriteLine();
     Console.WriteLine($"{"Test",-40} {"Total",6} {"New",5} {"Active",6} {"Reviewed",8} {"Approved",8} {"Resolved",8}");
     foreach (var row in ClashTable.SummaryRows(doc))

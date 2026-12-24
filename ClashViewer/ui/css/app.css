@@ -544,6 +544,11 @@ body.full-view .full-btn, body.full-view #rvFull { background: var(--accent-soft
 .vc-face i { display: block; cursor: pointer; }
 .vc-face i:hover { background: rgba(43, 108, 176, .45); }
 .vc-face span { position: absolute; inset: 0; display: grid; place-items: center; font: 700 7px/1 system-ui, sans-serif; letter-spacing: .02em; color: #34404d; pointer-events: none; }
+/* 0.13.1: the compass can be dragged to turn the view, and has sizes (right-click) */
+.compass { transform: scale(var(--cs, 1)); transform-origin: 100% 100%; }
+.compass .c-ring-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: grab; }
+.compass.dragging, .compass.dragging * { cursor: grabbing !important; }
+.compass.dragging .vc-face i:hover { background: none; }
 
 .ctx-menu { position: fixed; z-index: 1000; min-width: 200px; max-width: 320px; background: #fff; color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; box-shadow: 0 10px 28px rgba(20, 30, 45, .25); padding: 4px; font-size: 13px; }
 .ctx-menu .ctx-title { padding: 4px 10px 5px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); margin-bottom: 3px; }

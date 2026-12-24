@@ -64,7 +64,8 @@ public sealed class Fragments
     int[] byNodeStart = [];
     int[] byNode = [];
 
-    sealed record GeoObj(float[] Box, uint Index);
+    /// <summary>A geometry blob's box and number, and the position it was stored around (null for none).</summary>
+    sealed record GeoObj(float[] Box, uint Index, double[]? Origin);
     sealed record MatObj(int Color, float Transparency);
 
     public static Fragments Parse(byte[] data, int nodeCount)
@@ -148,10 +149,14 @@ public sealed class Fragments
                 uint prim = r.U32();
                 r.U32();
                 uint k = r.U32();
-                var xf = Ptr() as Transform ?? Transform.Identity;
+                var xf = Ptr() as Transform;
                 var app = Ptr();
                 var geo = Ptr() as GeoObj;
                 var mat = app as MatObj;
+                // A fragment with no placement of its own sits at the position its geometry was stored around (pipe
+                // and duct lengths in some MEP models). One that has a placement does not use that position: its
+                // placement already puts the geometry where it belongs (checked against the same objects in another file).
+                xf ??= geo?.Origin is { } at ? Transform.Translation(at[0], at[1], at[2]) : Transform.Identity;
                 o = new FragObj((int)k - 1, geo != null ? (int)geo.Index - 1 : -1, (byte)prim, xf,
                     mat?.Color ?? 0xbfbfbf, mat?.Transparency ?? 0, geo?.Box ?? new float[6]);
                 break;
@@ -232,9 +237,12 @@ public sealed class Fragments
             {
                 var box = r.F32s(6);
                 r.Align8();   // what follows is 8-byte aligned (seen after a material definition of odd length)
-                r.Skip(32);
+                // the position the geometry was stored around (zero in older files), then 8 bytes not understood
+                var at = r.F64s(3);
+                r.Skip(8);
                 uint c = r.U32();
-                o = new GeoObj(box, c);
+                bool placedAt = at.All(double.IsFinite) && (at[0] != 0 || at[1] != 0 || at[2] != 0);
+                o = new GeoObj(box, c, placedAt ? at : null);
                 break;
             }
             default:

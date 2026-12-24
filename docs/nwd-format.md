@@ -163,7 +163,11 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   Materials `0x36`: 13 `f32` (ambient, diffuse, specular and emissive colours as RGB from 0 to 1, then the shininess),
   then an `f32` transparency (0 for most objects, 0.9 for clear glass). NavisEagles draws the diffuse colour.
   Before 0.8.1 the shininess (often 0.244, 0.5 or 0.6) was read as the transparency, which made about a third of
-  the objects see-through and their colours pale. Geometry `0x5d` (bounding box, then aligned to 8 bytes: 32 bytes and `C` pointing to mesh blob `C − 1`).
+  the objects see-through and their colours pale. Geometry `0x5d` (bounding box, then aligned to 8 bytes: `f64` × 3, the position the geometry was stored around (zero in
+  older files), 8 bytes not understood, and `C` pointing to mesh blob `C − 1`). A fragment whose transform pointer is null
+  sits at that position (pipe and duct lengths in some MEP models, first seen in December 2026: checked by their touching
+  the placed fittings of the same model). A fragment with a transform ignores the position: its transform alone places it
+  (checked against the same objects in another file of the same station).
 - A mesh blob (`0x5e`) has positions, an optional "wedge" map packed with back-reference codes, the normals, then a
   face header `(0, n, b, n)` for n faces of b bits each and the face data (`(n × b + 31) / 32` words):
   - b = 3: the faces are triangles (models published from Autodesk Docs; the leading 0 may be missing).
@@ -183,8 +187,11 @@ The `Element` category's `Id` and `IfcGUID` belong to the element's type, not to
   - The height or field of view is the vertical field of view in radians for a perspective camera, and the view height in metres for an orthographic one.
     NavisEagles takes a camera as perspective when that value is between 0 and 3, near is above 0 and far is more than 50 × near.
   - Navisworks doesn't clip an orthographic view at the camera position, so plan views often have the camera below the ground.
-- A variable-length block follows. The section planes are found by looking for a `u32` 6 (the plane count) followed by an enabled flag (0 or 1), an alignment (0 to 12) and a unit normal.
-  Each of the 6 planes is: `u32` enabled, `u32` alignment, then `f64` point (3), normal (3) and an in-plane axis (3).
+- A variable-length block follows (it holds the avatar's name, such as `construction_worker`). The section planes are found by looking for a `u32` 6 (the plane count) followed by a state (0 to 2), an alignment (0 to 12) and a unit normal.
+  Each of the 6 planes is: `u32` state, `u32` alignment, then `f64` point (3), normal (3) and an in-plane axis (3).
+  The state follows the viewpoint XML's `default`, `enabled`, `disabled`: 0 never used, 1 cuts, 2 used and then switched
+  off (it keeps its position and does not cut). State 2 was first seen in a file saved in December 2026.
+  After the six planes, two `u32` (0 or 1, probably *link section planes*; then the current plane, 0 to 5) start the 0x90 bytes of the section box.
   The point is the foot of the plane from the origin (distance × normal). The kept side is where normal · (x − point) ≥ 0.
 - 0x90 bytes later come the markups: a `u32` count, then per markup a `u32` type:
   - 4: text: the text, then `f64` x and y.

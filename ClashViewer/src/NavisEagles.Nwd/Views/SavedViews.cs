@@ -47,7 +47,8 @@ public sealed class SavedView : SavedItem
 /// A viewpoint holds its camera, the six section planes, its redlines and its comments.
 /// The part of the camera record between the avatar and the section planes varies in length and
 /// is not understood; the reader finds the section planes by their shape (6, then planes with
-/// unit normals). If the data does not match what is expected, reading stops and
+/// unit normals). Each plane has a state, as in Navisworks' viewpoint XML: 0 default (never used),
+/// 1 enabled, 2 disabled (used, then switched off; it keeps its position but does not cut). If the data does not match what is expected, reading stops and
 /// <see cref="Warning"/> says so; the viewpoints read until then are kept.
 /// </summary>
 public sealed class SavedViews
@@ -61,6 +62,9 @@ public sealed class SavedViews
     readonly byte[] b;
     int p;
 
+    /// <summary>Section plane states: 0 default, 1 enabled, 2 disabled.</summary>
+    const uint Enabled = 1, MaxState = 2;
+
     SavedViews(byte[] data) { b = data; }
 
     public static SavedViews Empty => new([]);
@@ -73,7 +77,7 @@ public sealed class SavedViews
         {
             uint n = sv.U32();
             if (n > 100_000) throw new InvalidDataException("too many viewpoints");
-            for (int i = 0; i < n; i++) sv.Items.Add(sv.Node([]));
+            for (int i = 0; i < n; i++) sv.Node(sv.Items, []);
         }
         catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException or DecoderFallbackException)
         {
@@ -95,19 +99,19 @@ public sealed class SavedViews
 
     /// <summary>
     /// The number of places in the data that look like a viewpoint's six section planes (6, then six
-    /// planes, each with an enabled flag, an alignment and a unit normal), counted without the reader.
+    /// planes, each with a state, an alignment and a unit normal), counted without the reader.
     /// </summary>
     int CountLookAlikes()
     {
         int n = 0;
         for (int q = 0; q + 0x200 <= b.Length; q += 4)
         {
-            if (Rd(q) != 6 || Rd(q + 4) > 1 || Rd(q + 8) > 12) continue;
+            if (Rd(q) != 6 || Rd(q + 4) > MaxState || Rd(q + 8) > 12) continue;
             int at = q + 4;
             bool all = true;
             for (int i = 0; i < 6 && all; i++)
             {
-                if (at + 88 > b.Length || Rd(at) > 1 || Rd(at + 4) > 12) { all = false; break; }
+                if (at + 88 > b.Length || Rd(at) > MaxState || Rd(at + 4) > 12) { all = false; break; }
                 int r = (at + 8 + 7) & ~7;
                 double nx = F(r + 24), ny = F(r + 32), nz = F(r + 40);
                 all = Math.Abs(Math.Sqrt(nx * nx + ny * ny + nz * nz) - 1) < 1e-6;
@@ -118,7 +122,11 @@ public sealed class SavedViews
         return n;
     }
 
-    SavedItem Node(List<string> folders)
+    /// <summary>
+    /// Reads one folder or viewpoint into <paramref name="into"/>. A folder is added before its contents are
+    /// read, so if reading stops part way, the viewpoints read until then still show in their folders.
+    /// </summary>
+    void Node(List<SavedItem> into, List<string> folders)
     {
         uint kind = U32();
         string name = Str();
@@ -130,9 +138,10 @@ public sealed class SavedViews
             var folder = new SavedFolder { Name = name, Guid = guid };
             uint n = U32();
             if (n > 100_000) throw new InvalidDataException("bad folder size");
+            into.Add(folder);
             var inner = new List<string>(folders) { name };
-            for (int i = 0; i < n; i++) folder.Children.Add(Node(inner));
-            return folder;
+            for (int i = 0; i < n; i++) Node(folder.Children, inner);
+            return;
         }
         if (kind != 0) throw new InvalidDataException($"unknown saved item kind {kind}");
 
@@ -152,20 +161,20 @@ public sealed class SavedViews
             Id = All.Count,
         };
 
-        // section planes: count 6, then per plane: enabled, alignment, point, normal, in-plane axis
+        // section planes: count 6, then per plane: state, alignment, point, normal, in-plane axis
         p = FindPlanes(p);
         U32();
         for (int i = 0; i < 6; i++)
         {
-            uint enabled = U32();
+            uint state = U32();
             U32();
             Align8();
             var point = F64s(3);
             var normal = F64s(3);
             F64s(3);
-            if (enabled == 1) view.Planes.Add(new ClipPlane(point, normal));
+            if (state == Enabled) view.Planes.Add(new ClipPlane(point, normal));
         }
-        // current plane, section box and its rotation (not used: no file with a box has been seen)
+        // linked flag, current plane, section box and its rotation (not used: no file with a box has been seen)
         p += 0x90;
 
         uint nr = U32();
@@ -185,7 +194,7 @@ public sealed class SavedViews
             view.Comments.Add(new ClashComment(author, body, t > 0 && t < 32503680000 ? DateTime.UnixEpoch.AddSeconds(t).ToLocalTime() : null, st, id));
         }
         All.Add(view);
-        return view;
+        into.Add(view);
     }
 
     Redline ReadRedline()
@@ -237,7 +246,7 @@ public sealed class SavedViews
     {
         for (int q = from; q + 0x200 <= b.Length && q < from + 1024; q += 4)
         {
-            if (Rd(q) != 6 || Rd(q + 4) > 1 || Rd(q + 8) > 12) continue;
+            if (Rd(q) != 6 || Rd(q + 4) > MaxState || Rd(q + 8) > 12) continue;
             int r = (q + 12 + 7) & ~7;
             double nx = F(r + 24), ny = F(r + 32), nz = F(r + 40);
             if (Math.Abs(Math.Sqrt(nx * nx + ny * ny + nz * nz) - 1) < 1e-6) return q;

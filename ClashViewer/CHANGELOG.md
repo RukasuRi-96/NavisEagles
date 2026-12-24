@@ -4,6 +4,20 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.13.1
+
+### Every viewpoint is read
+- Fixed: some files stopped reading viewpoints part way and warned *"This file's viewpoint list may be incomplete"* (*section planes not found*). A section plane that had been used and then switched off wasn't understood. All of them are read now, and a switched-off plane doesn't cut, as in Navisworks.
+- Fixed: when reading did stop, the viewpoints read until then could be missing from the list (*No viewpoints match*), though counted.
+
+### Pipes and ducts in their place
+- Fixed: in some MEP models, straight pipe, duct and insulation lengths were drawn at the model's origin, far from the station, so they were missing from every view. They are now in place, joining their fittings.
+- That also kept Review's *Whole model* view and the Viewpoints tab from showing anything on those files: they now show the model.
+
+### View cube
+- **Drag the cube** to turn the view any way, as in Revit; **drag the ring** to turn it about the vertical only. A click still picks a face, edge, corner or letter. Ctrl + Z goes back.
+- **Right-click the cube** to choose its size: Small, Medium, Large or Extra large. The size is kept, for every 3D view.
+
 ## 0.13.0
 
 ### Smoother moving, no more flashing

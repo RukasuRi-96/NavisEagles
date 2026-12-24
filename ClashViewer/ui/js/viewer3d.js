@@ -5,6 +5,7 @@ import { UndoStack } from './undo.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { MOTION_STEPS, MOTION_FLOOR, buildBatches, shapeBox } from './stream.js';
 import { PageModel } from './pages.js';
+import { showMenu } from './ctxmenu.js';
 
 // Colours are lit as Navisworks lights them: straight on the colour values, with no conversion to linear light
 // and back (which brightens every shaded face and washes the colours out).
@@ -114,6 +115,10 @@ const CUBE_FACES = [
   { name: 'LEFT', n: [-1, 0, 0], u: [0, -1, 0], v: [0, 0, 1] },
 ];
 const CUBE_SIZE = 40;
+// the compass's sizes (a scale of its usual 110 pixels), as Revit offers sizes for its view cube
+const COMPASS_SIZES = [['Small', 0.8], ['Medium', 1], ['Large', 1.3], ['Extra large', 1.7]];
+// turning while the compass is dragged: degrees for each pixel the mouse moves
+const COMPASS_DRAG = Math.PI / 150;
 const SIDE_NAMES = [['Left (west)', '', 'Right (east)'], ['Front (south)', '', 'Back (north)'], ['Bottom', '', 'Top']];
 
 /**
@@ -128,7 +133,7 @@ function cubeFace({ name, n, u, v }) {
     for (const a of [-1, 0, 1]) {
       const d = [0, 1, 2].map((i) => n[i] + a * u[i] + b * v[i]);
       const title = [2, 1, 0].map((i) => SIDE_NAMES[i][d[i] + 1]).filter(Boolean).join(' · ');
-      cells += `<i data-look="${d.join(',')}" title="View from: ${title}"></i>`;
+      cells += `<i data-look="${d.join(',')}" title="View from: ${title} (drag to turn the view; right-click for its size)"></i>`;
     }
   }
   return `<div class="vc-face" style="transform:matrix3d(${m})">${cells}<span>${name}</span></div>`;
@@ -626,6 +631,16 @@ export class Viewer3D {
   }
 
   /** How the handles of the section box look: 'arrows' (the usual) or 'dots'; kept on this computer. */
+  /** The compass's size (a scale of its usual size), one for every 3D view, kept between sessions. */
+  static get compassSize() {
+    const v = Number(localStorage.getItem('compassSize'));
+    return COMPASS_SIZES.some(([, s]) => s === v) ? v : 1;
+  }
+  static set compassSize(v) {
+    localStorage.setItem('compassSize', String(v));
+    for (const w of live) w.compass?.el.style.setProperty('--cs', String(Viewer3D.compassSize));
+  }
+
   static get handleStyle() { return localStorage.getItem('boxHandles') === 'dots' ? 'dots' : 'arrows'; }
   static set handleStyle(v) { localStorage.setItem('boxHandles', v === 'dots' ? 'dots' : 'arrows'); for (const w of live) w.showBoxHandles(); }
 
@@ -1184,6 +1199,8 @@ export class Viewer3D {
    * North, east, south and west on a ring in the corner, as Navisworks' and Revit's view cube show them: the top
    * of the ring is the way the view faces, and it flattens as the view tilts towards the horizon. North is the
    * model's +Y, as Navisworks shows it unless a file sets another. Clicking a letter turns the view to face that way.
+   * As in Revit, dragging the cube turns the view any way (the model follows the mouse), and dragging the ring
+   * or a letter turns it about the vertical only. A right-click offers its size.
    */
   bindCompass() {
     const host = this.canvas.parentElement;
@@ -1194,13 +1211,58 @@ export class Viewer3D {
     el.innerHTML = `<svg class="c-back" viewBox="-55 -55 110 110" width="110" height="110" aria-hidden="true">
       <ellipse class="c-ring" cx="0" cy="0" rx="${RING}" ry="${RING}"/>
       <path class="c-north" d=""/>
+      <ellipse class="c-ring-hit" cx="0" cy="0" rx="${RING}" ry="${RING}"><title>Drag to turn the view around (right-click for its size)</title></ellipse>
     </svg>
     <div class="vcube">${CUBE_FACES.map((f) => cubeFace(f)).join('')}</div>
     <svg class="c-front" viewBox="-55 -55 110 110" width="110" height="110">
       ${['N', 'E', 'S', 'W'].map((t) => `<g class="c-dir" data-dir="${t}"><title>Face ${{ N: 'north', E: 'east', S: 'south', W: 'west' }[t]}</title><circle r="8.5"/><text text-anchor="middle" dominant-baseline="central">${t}</text></g>`).join('')}
     </svg>`;
-    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    // a drag turns the view; a click without one picks a face, an edge, a corner or a letter
+    let drag = null, dragged = false;
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.button !== 0 || this.going || !this.controls) return;
+      const onCube = !!e.target.closest?.('.vcube');
+      if (!onCube && !e.target.closest?.('[data-dir], .c-ring-hit')) return;
+      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, any: onCube };
+      dragged = false;
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) <= 3) return;
+        drag.moved = true;
+        drag.x = drag.x0; drag.y = drag.y0;
+        // only now: captured from the press, a plain click would land on the compass, not the face under the mouse
+        try { el.setPointerCapture(e.pointerId); } catch { /* not capturable: moves outside the compass are missed */ }
+        this.noteStart();
+        el.classList.add('dragging');
+        if (!this.flight && !this.lookFromEye) this.showPivot();
+      }
+      this.turn(-COMPASS_DRAG * (e.clientX - drag.x), drag.any ? -COMPASS_DRAG * (e.clientY - drag.y) : 0);
+      drag.x = e.clientX; drag.y = e.clientY;
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const d = drag;
+      drag = null;
+      el.classList.remove('dragging');
+      if (!d.moved) return;
+      // the click that follows the drag picks nothing
+      dragged = true;
+      setTimeout(() => { dragged = false; }, 0);
+      this.hidePivot(400);
+      this.idleSoon();
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('contextmenu', (e) => {
+      const now = Viewer3D.compassSize;
+      showMenu(e, COMPASS_SIZES.map(([label, v]) => ({ label: `${v === now ? '✓ ' : ''}${label}`, run: () => { Viewer3D.compassSize = v; } })), 'View cube size');
+    });
+    el.style.setProperty('--cs', String(Viewer3D.compassSize));
     el.addEventListener('click', (e) => {
+      if (dragged) { dragged = false; return; }
       const g = e.target.closest?.('[data-dir]');
       if (g) { this.face({ N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir]); return; }
       const c = e.target.closest?.('[data-look]');
@@ -1208,7 +1270,7 @@ export class Viewer3D {
     });
     host.appendChild(el);
     this.compass = {
-      el, ring: el.querySelector('.c-ring'), north: el.querySelector('.c-north'), cube: el.querySelector('.vcube'),
+      el, ring: el.querySelector('.c-ring'), ringHit: el.querySelector('.c-ring-hit'), north: el.querySelector('.c-north'), cube: el.querySelector('.vcube'),
       dirs: [...el.querySelectorAll('.c-dir')].map((g) => ({ g, w: { N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] }[g.dataset.dir] })),
       key: '',
     };
@@ -1250,6 +1312,7 @@ export class Viewer3D {
       return [R * x, -R * y * flat * (below ? -1 : 1)];
     };
     c.ring.setAttribute('ry', String(R * flat));
+    c.ringHit.setAttribute('ry', String(R * flat));
     for (const d of c.dirs) {
       const [x, y] = at(d.w);
       d.g.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)})`);

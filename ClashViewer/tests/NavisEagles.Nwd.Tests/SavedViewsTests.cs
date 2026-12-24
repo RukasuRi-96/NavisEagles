@@ -25,7 +25,7 @@ public class SavedViewsTests
         public byte[] Done() => s.ToArray();
     }
 
-    static void View(W w, string name, bool section, int extra)
+    static void View(W w, string name, bool section, int extra, uint[]? states = null)
     {
         w.Head(0, name).U32(7).U32(1)
             .F64(10, 20, 30, 0, 0, 0, 1, 1.5, 25, 0.1, 500, 0, 0, 0, 0, 0, 0)
@@ -33,8 +33,8 @@ public class SavedViewsTests
         w.U32(6);
         for (int i = 0; i < 6; i++)
         {
-            w.U32(section && i == 0 ? 1u : 0u).U32((uint)(i + 2));
-            w.F64(0, 0, 5, 0, 0, -1, 1, 0, 0);
+            w.U32(states?[i] ?? (section && i == 0 ? 1u : 0u)).U32((uint)(i + 2));
+            w.F64(0, 0, 5 + i, 0, 0, -1, 1, 0, 0);
         }
         w.Bytes(0x90);
         w.U32(3);
@@ -88,6 +88,21 @@ public class SavedViewsTests
     }
 
     [Fact]
+    public void KeepsViewpointsReadInsideAFolderWhenReadingStops()
+    {
+        // 0.13.0 lost the whole folder being read when reading stopped, so its viewpoints were counted but not listed
+        var w = new W().U32(1);
+        w.Head(4, "Workshop").U32(3);
+        View(w, "One", section: false, extra: 8);
+        View(w, "Two", section: true, extra: 4);
+        w.U32(9).Str("Strange").Bytes(64);
+        var sv = SavedViews.Read(w.Done());
+        Assert.NotNull(sv.Warning);
+        var folder = Assert.IsType<SavedFolder>(Assert.Single(sv.Items));
+        Assert.Equal(["One", "Two"], folder.Children.Select(c => c.Name));
+    }
+
+    [Fact]
     public void WarnsWhenViewpointsAreLeftUnread()
     {
         // the list says one viewpoint, but three follow: the reader stops after the first,
@@ -115,5 +130,22 @@ public class SavedViewsTests
         Assert.Null(sv.Warning);
         Assert.Equal(["A", "B", "C", "D"], sv.All.Select(v => v.Name));
         Assert.Equal(["Level 1", "Ducts"], sv.All[2].Folders);
+    }
+
+    [Fact]
+    public void ReadsDisabledSectionPlanes()
+    {
+        // a plane that was used and then switched off has state 2 (disabled): it keeps its position
+        // but does not cut. Version 0.13.0 stopped at the first viewpoint holding one.
+        var w = new W().U32(3);
+        View(w, "Before", section: true, extra: 8);
+        View(w, "Top switched off", section: false, extra: 12, states: [2, 1, 0, 0, 0, 0]);
+        View(w, "After", section: false, extra: 4, states: [2, 0, 0, 0, 0, 0]);
+        var sv = SavedViews.Read(w.Done());
+        Assert.Null(sv.Warning);
+        Assert.Equal(["Before", "Top switched off", "After"], sv.All.Select(v => v.Name));
+        var p = Assert.Single(sv.All[1].Planes);
+        Assert.Equal(6.0, p.Point[2]);   // the second plane, the enabled one
+        Assert.Empty(sv.All[2].Planes);
     }
 }

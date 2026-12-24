@@ -551,6 +551,29 @@ public class FormatTests
     }
 
     /// <summary>A material image file kept as a path only, or embedded in the file (an odd number of bytes).</summary>
+    [Fact]
+    public void PlacesFragmentsWithoutAPlacementAtTheirGeometrysPosition()
+    {
+        // some MEP models (pipe and duct lengths) store no placement for a fragment: its geometry was stored around a
+        // position, kept in the geometry record. Version 0.13.0 drew them at the model's origin, kilometres away.
+        // A fragment that has a placement keeps it, whatever position its geometry holds.
+        var w = new W().U32(3);
+        void Frag(uint id, uint node, bool placed, double[] at)
+        {
+            w.U32(id).U32(0x0d).F64(0).U32(0).U32(4).U32(0).U32(node + 1);
+            if (placed) w.U32(id + 1).U32(0x0e).F64(100, 200, 300); else w.U32(0);
+            w.U32(0);                                       // no appearance
+            w.U32(id + 5).U32(0x5d).F32(-1, -2, -3, 1, 2, 3).Align8().F64(at).Bytes(8).U32(node + 1);
+        }
+        Frag(10, 0, placed: false, [-31886, -50340, 50]);
+        Frag(20, 1, placed: true, [0.5, -1, 3]);
+        Frag(30, 2, placed: false, [0, 0, 0]);
+        var f = Fragments.Parse(w.Done(), 3);
+        Assert.Equal([-31887.0, -50342, 47, -31885, -50338, 53], f.Box[0..6]);
+        Assert.Equal([99.0, 198, 297, 101, 202, 303], f.Box[6..12]);
+        Assert.Equal([-1.0, -2, -3, 1, 2, 3], f.Box[12..18]);
+    }
+
     static W Image(W w, string path, int embeddedBytes)
     {
         w.Str(path);
