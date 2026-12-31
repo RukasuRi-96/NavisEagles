@@ -220,8 +220,11 @@
     <section id="viewsWorkspace" class="views-workspace" hidden>
       <aside class="tests-pane">
         <div class="pane-head">
-          <h2>Saved viewpoints</h2>
-          <input id="viewSearch" type="search" placeholder="Search names and notes" aria-label="Search viewpoints">
+          <div class="vp-head-row"><h2>Saved viewpoints</h2>
+            <button id="viewLoadXml" class="btn small-btn ghost-btn" title="Read a viewpoints XML file with its comments and markups next to the NWD's own: one a colleague or another party exported from Navisworks (Saved Viewpoints, right-click, Export Viewpoints), or one exported from Review. You can also drop the file on the window.">＋ Load XML…</button>
+            <input type="file" id="viewLoadXmlFile" accept=".xml,application/xml,text/xml" multiple hidden>
+          </div>
+          <input id="viewSearch" type="search" placeholder="Search names, notes and comments" aria-label="Search viewpoints">
         </div>
         <div id="viewsWarn" class="clash-warn" role="alert" hidden></div>
         <ul id="viewTree" class="view-tree" aria-label="Saved viewpoints"></ul>
@@ -406,6 +409,7 @@
       <li>Shows the viewpoints saved in Navisworks with their section cuts, markups and comments. Text markups are listed as notes.</li>
       <li><b>↑ / ↓</b>: previous or next viewpoint · <b>V</b>: back to the saved view · <b>M</b>: markups on or off. Markups hide when you move, as in Navisworks.</li>
       <li><b>Section</b> starts with the viewpoint's own planes; move them, add more or use a box, as in Review. <i>Saved view</i> puts them back.</li>
+      <li><b>＋ Load XML…</b> reads comments sent as a viewpoints XML: one exported from Navisworks (<i>Saved Viewpoints</i>, right-click, <i>Export Viewpoints</i>) or from Review. You can also drop the file on the window. Each file is listed at the top in a folder of its own; its viewpoints show their section cuts, markups and comments with their status. The files are kept for this NWD until you take them off with <b>×</b>; a file of the same name loaded again replaces it. Right-click a viewpoint › <i>Edit a copy in Review</i> to reply to its comments.</li>
       <li><b>Review</b> opens the viewpoint (or the clash shown), with its section as it is now, in <i>Review</i> to look around; it becomes a review viewpoint once you save it, draw on it or comment.</li>
     </ul>
     <h3>Review: your own comments, markups and section cuts</h3>

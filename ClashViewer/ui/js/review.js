@@ -405,7 +405,9 @@ export class ReviewScreen {
       id: uid(), name: name || (d ? this.uniqueName(d.name) : this.nextName()), folder: d?.folder || '', created: new Date().toISOString(),
       camera: this.captureCamera(), section: this.captureSection(),
       // markups copied from a viewpoint of the NWD fit only its own camera
-      redlines: d && !this.moved ? d.redlines.map((r) => ({ ...r, points: r.points.slice() })) : [], comments: [],
+      redlines: d && !this.moved ? d.redlines.map((r) => ({ ...r, points: r.points.slice() })) : [],
+      // the comments of a viewpoint copied from a loaded XML file, to reply to
+      comments: (d?.comments || []).map((c, i) => ({ id: i + 1, author: c.author, body: c.body, status: c.status || 'new', time: c.time })),
     };
     if (d?.source) v.source = d.source;
     this.views.push(v);
@@ -898,6 +900,9 @@ export class ReviewScreen {
         <h3>${esc(d.name)}</h3>
         ${d.source ? `<div class="muted small">From ${esc(d.source)}</div>` : ''}
         <p class="small">Look around first if you like. It is kept as a review viewpoint when you save it, draw a markup or write a comment.</p>
+        ${d.comments?.length ? `<div class="section-title">Its comments (kept with it)</div><ul class="comments rv-comments">${d.comments.map((c) => `
+          <li class="st-border-${esc(c.status)}"><div class="rv-c-head"><b>${esc(c.author)}</b> <span class="muted small">${date(c.time)}</span> <span class="vi-status st-${esc(c.status)}">${esc(STATUS[c.status] || c.status)}</span></div>
+          <div class="rv-c-body">${esc(c.body).replace(/\r?\n/g, '<br>')}</div></li>`).join('')}</ul>` : ''}
         <div class="rv-btns">
           <button class="btn small-btn primary" data-act="new" title="Keep the view shown now as a review viewpoint (N)">Save view</button>
           <button class="btn small-btn" data-act="back" title="Back to the view it started from (V)">Go to view</button>
@@ -1030,31 +1035,43 @@ export class ReviewScreen {
 
   async importXml(file) {
     try {
-      const text = await file.text();
+      const text = await api.readXmlText(file);
       const data = await api.postText('/api/review/import', text);
-      let added = 0, comments = 0;
-      for (const v of data.views) {
-        const same = this.views.find((x) => x.id === v.id);
-        if (!same) { this.views.push(v); added++; comments += v.comments.length; continue; }
-        const key = (c) => `${c.author}\u0001${c.body}`;
-        const have = new Set(same.comments.map(key));
-        for (const c of v.comments) {
-          if (have.has(key(c))) continue;
-          c.id = Math.max(0, ...same.comments.map((x) => x.id || 0)) + 1;
-          same.comments.push(c);
-          comments++;
-        }
-        if (!same.redlines.length && v.redlines.length) same.redlines = v.redlines;
-      }
-      this.save();
-      this.renderList();
-      this.renderDetail();
-      if (!data.views.length) this.toast('That file has no viewpoints.', 5000);
-      else this.toast(`Imported ${data.views.length} viewpoint${data.views.length > 1 ? 's' : ''}: ${added} new, ${comments} new comment${comments === 1 ? '' : 's'}`, 5000);
-      if (added && !this.current) this.open(this.views[this.views.length - added].id);
+      await this.importViews(data.views, file.name);
     } catch (e) {
       this.toast(`Import failed: ${e.message}`, 6000);
     }
+  }
+
+  /**
+   * Add viewpoints read from a viewpoints XML (imported here, or copied from one loaded in Viewpoints). One already
+   * in the review (the same guid: the same file imported again) gets only the comments it lacks.
+   */
+  async importViews(list, fileName = '') {
+    await this.ensureLoaded();
+    // copies, so the viewpoints shown in Viewpoints are not changed with the review
+    const incoming = JSON.parse(JSON.stringify(list || []));
+    if (fileName) for (const v of incoming) v.source ??= fileName;
+    let added = 0, comments = 0;
+    for (const v of incoming) {
+      const same = this.views.find((x) => x.id === v.id);
+      if (!same) { this.views.push(v); added++; comments += v.comments.length; continue; }
+      const key = (c) => `${c.author}\u0001${c.body}`;
+      const have = new Set(same.comments.map(key));
+      for (const c of v.comments) {
+        if (have.has(key(c))) continue;
+        c.id = Math.max(0, ...same.comments.map((x) => x.id || 0)) + 1;
+        same.comments.push(c);
+        comments++;
+      }
+      if (!same.redlines.length && v.redlines.length) same.redlines = v.redlines;
+    }
+    this.save();
+    this.renderList();
+    this.renderDetail();
+    if (!incoming.length) this.toast('That file has no viewpoints.', 5000);
+    else this.toast(`Imported ${incoming.length} viewpoint${incoming.length > 1 ? 's' : ''}${fileName ? ` from ${fileName}` : ''}: ${added} new, ${comments} new comment${comments === 1 ? '' : 's'}`, 5000);
+    if (added && !this.current) this.open(this.views[this.views.length - added].id);
   }
 
   // ---------- wiring ----------

@@ -488,16 +488,33 @@ public static class NavisXml
 
     // ---------- reading ----------
 
+    /// <summary>Reads a viewpoints XML file's bytes (see <see cref="Read(string, double)"/>).</summary>
+    public static List<ReviewView> Read(byte[] xml, double unitsPerMetre) => Read(Text(xml), unitsPerMetre);
+
+    /// <summary>The text of an XML file in whichever encoding it was written: UTF-8 (with or without a byte order
+    /// mark, as Navisworks writes it), UTF-16 either way round, or a single-byte encoding when it is not UTF-8.</summary>
+    public static string Text(byte[] b)
+    {
+        if (b.Length >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf) return Encoding.UTF8.GetString(b, 3, b.Length - 3);
+        if (b.Length >= 2 && b[0] == 0xff && b[1] == 0xfe) return Encoding.Unicode.GetString(b, 2, b.Length - 2);
+        if (b.Length >= 2 && b[0] == 0xfe && b[1] == 0xff) return Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2);
+        if (b.Length >= 2 && b[0] == '<' && b[1] == 0) return Encoding.Unicode.GetString(b);
+        if (b.Length >= 2 && b[0] == 0 && b[1] == '<') return Encoding.BigEndianUnicode.GetString(b);
+        try { return new UTF8Encoding(false, true).GetString(b); }
+        catch (DecoderFallbackException) { return Encoding.Latin1.GetString(b); }
+    }
+
     /// <summary>
     /// Reads the viewpoints of a viewpoints XML (ours or one exported by Navisworks) into this file's units.
-    /// Throws <see cref="InvalidDataException"/> when it is not one.
+    /// Throws <see cref="InvalidDataException"/>, with a message for the person, when it is not one.
     /// </summary>
-    public static List<ReviewView> Read(byte[] xml, double unitsPerMetre)
+    public static List<ReviewView> Read(string xml, double unitsPerMetre)
     {
         XDocument doc;
         try
         {
-            using var reader = XmlReader.Create(new MemoryStream(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            // read from text, so the encoding named in the XML declaration (the file's, before it became text) is not used again
+            using var reader = XmlReader.Create(new StringReader(xml.TrimStart('\uFEFF')), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
             doc = XDocument.Load(reader);
         }
         catch (XmlException e)
@@ -505,8 +522,26 @@ public static class NavisXml
             throw new InvalidDataException($"This is not a valid XML file ({e.Message.TrimEnd('.')}).");
         }
         var root = doc.Root;
-        if (root?.Name.LocalName != "exchange") throw new InvalidDataException("This is not a Navisworks exchange XML file.");
-        var vps = root.Element("viewpoints") ?? throw new InvalidDataException("This Navisworks XML file has no viewpoints (it may hold search sets or clash tests).");
+        // Navisworks writes no namespace; some tools that pass the file on add one
+        if (root != null && root.DescendantsAndSelf().Any(e => e.Name.Namespace != XNamespace.None))
+            foreach (var e in root.DescendantsAndSelf())
+            {
+                e.Name = e.Name.LocalName;
+                foreach (var a in e.Attributes().Where(a => a.IsNamespaceDeclaration || a.Name.Namespace != XNamespace.None).ToList())
+                {
+                    a.Remove();
+                    if (!a.IsNamespaceDeclaration && e.Attribute(a.Name.LocalName) == null) e.SetAttributeValue(a.Name.LocalName, a.Value);
+                }
+            }
+        if (root?.Name.LocalName != "exchange")
+            throw new InvalidDataException(root?.Name.LocalName is "BCF" or "Markup" or "VisualizationInfo"
+                ? "This is a BCF file, not Navisworks viewpoints XML."
+                : "This is not Navisworks viewpoints XML (in Navisworks: Saved Viewpoints, right-click, Export Viewpoints).");
+        var vps = root.Element("viewpoints") ?? throw new InvalidDataException(root.Element("batchtest") != null
+            ? "This XML holds clash tests, not viewpoints. For comments on viewpoints, Navisworks exports them from Saved Viewpoints (right-click, Export Viewpoints)."
+            : root.Element("selectionsets") != null || root.Element("findspec") != null
+                ? "This XML holds search or selection sets, not viewpoints. For comments on viewpoints, Navisworks exports them from Saved Viewpoints (right-click, Export Viewpoints)."
+                : "This Navisworks XML file has no viewpoints.");
         double u = unitsPerMetre > 0 && double.IsFinite(unitsPerMetre) ? unitsPerMetre : 1;
         double k = u / UnitsPerMetre((string?)root.Attribute("units") ?? "m");
         var result = new List<ReviewView>();
@@ -524,7 +559,7 @@ public static class NavisXml
                         Walk(e, ours ? folders : folders.Append(name).ToList());
                         break;
                     case "view":
-                        if (ReadView(e, folders, k) is { } v) result.Add(v);
+                        if (ReadView(e, folders, k, result.Count) is { } v) result.Add(v);
                         break;
                 }
             }
@@ -541,7 +576,7 @@ public static class NavisXml
     static double[]? P2(XElement? e) => e?.Element("pos2f") is { } p ? [D(p, "x"), D(p, "y")] : null;
     static double[] Scale(double[] p, double k) => p.Select(v => v * k).ToArray();
 
-    static ReviewView? ReadView(XElement view, List<string> folders, double k)
+    static ReviewView? ReadView(XElement view, List<string> folders, double k, int index)
     {
         var vp = view.Element("viewpoint");
         var cam = vp?.Element("camera");
@@ -555,7 +590,9 @@ public static class NavisXml
         double height = D(cam, "height", ortho ? 10 : Math.PI / 4);
         var v = new ReviewView
         {
-            Id = Guid.TryParse((string?)view.Attribute("guid"), out var g) ? g.ToString() : Guid.NewGuid().ToString(),
+            // without a guid, one made from what it is, so reading the same file again gives the same viewpoints
+            Id = Guid.TryParse((string?)view.Attribute("guid"), out var g) ? g.ToString()
+                : StableGuid($"{index}\u0001{(string?)view.Attribute("name")}\u0001{string.Join("/", folders)}\u0001{string.Join(",", pos.Select(F))}"),
             Name = (string?)view.Attribute("name") is { Length: > 0 } n ? n : "View",
             Folder = string.Join(" / ", folders.Where(f => f.Length > 0)),
             Camera = new ReviewCamera

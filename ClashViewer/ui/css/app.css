@@ -258,6 +258,20 @@ select.filter.active { border-color: var(--accent); background: var(--accent-sof
 .vt-name { overflow-wrap: anywhere; }
 .vt-badges { display: flex; gap: 8px; color: var(--muted); font-size: 11px; }
 .vt-note { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 0.14.0: viewpoints XML files loaded next to the NWD's own viewpoints */
+.vp-head-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.vp-head-row h2 { margin: 0; flex: 1; }
+.view-tree li.vt-head { cursor: default; padding: 8px 8px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.view-tree li.vt-head:hover, .view-tree li.vt-none:hover { background: none; }
+.view-tree li.vt-none { cursor: default; color: var(--muted); font-size: 12px; }
+.vt-xml { display: flex; align-items: center; gap: 4px; }
+.vt-xml .vt-fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-xml .vt-remove { border: 0; background: none; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 4px; cursor: pointer; border-radius: 4px; }
+.vt-xml .vt-remove:hover { background: #e8ecf0; color: #c62828; }
+.vt-xml-error { color: #b23c17; font-size: 11px; font-weight: 400; cursor: default; }
+.vi-source { margin-top: 4px; }
+.vi-status { display: inline-block; color: #fff; font-size: 10px; font-weight: 600; border-radius: 8px; padding: 0 7px; margin-left: 4px; vertical-align: 1px; }
+.view-info .comments li { background: #fafbfc; border-radius: 0 5px 5px 0; }
 .markup-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .mk-text { font: 600 15px "Segoe UI", system-ui, sans-serif; paint-order: stroke; stroke: rgba(255, 255, 255, .85); stroke-width: 3px; }
 .vi-head { padding: 12px 14px 4px; }

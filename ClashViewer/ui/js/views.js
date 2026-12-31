@@ -1,5 +1,7 @@
 // The Viewpoints screen: Navisworks saved viewpoints with their section cuts, markups and comments, and the
-// newer models (once added at the top) from the same viewpoint, side by side.
+// newer models (once added at the top) from the same viewpoint, side by side. Viewpoints XML files (comments
+// sent by colleagues or other parties, exported from Navisworks or from Review) can be loaded to read next to
+// the NWD's own: they are kept for the NWD by the program (api/viewxml) and listed first.
 import * as api from './api.js';
 import { Viewer3D, linkViews, sameOrigin } from './viewer3d.js';
 import { ViewLoader, showSceneStatus, showBusy } from './loader.js';
@@ -12,6 +14,10 @@ import { MeasureTool } from './measure.js';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const STATUS = { new: 'New', active: 'Active', approved: 'Approved', resolved: 'Resolved' };
+/** A viewpoint's id as the page keeps it: a number for the NWD's own, "x<file>:<n>" for a loaded XML file's. */
+const vid = (s) => (/^\d+$/.test(String(s)) ? Number(s) : String(s));
+
 function date(d) {
   if (!d) return '';
   const t = new Date(d);
@@ -22,9 +28,10 @@ function date(d) {
 
 export class ViewsScreen {
   /** toast(text, ms); compare: the newer models (whether to show them, their state and name); doc(): the file open. */
-  constructor({ toast, compare, doc, toReview }) {
+  constructor({ toast, compare, doc, toReview, copyAllToReview }) {
     this.toast = toast;
     this.toReview = toReview;
+    this.copyAllToReview = copyAllToReview;   // (views, file name): a loaded XML file's viewpoints into Review
     this.compare = compare;   // the newer models: whether to show them, and their state and name
     this.doc = doc;
     this.visible = false;
@@ -38,8 +45,20 @@ export class ViewsScreen {
     this.cache = new Map();
     this.openToken = 0;
     this.history = new UndoStack();   // moves of the view and section changes, undone in order (Ctrl+Z)
+    this.nwdTree = [];        // the NWD's own viewpoints
+    this.nwdCount = 0;
+    this.xmlFiles = [];       // viewpoints XML files loaded for this NWD: { no, name, added, views, error }
+    this.xmlViews = new Map();   // id → { file, view, index }
     $('viewSearch').oninput = () => this.renderTree();
+    $('viewLoadXml').onclick = () => $('viewLoadXmlFile').click();
+    $('viewLoadXmlFile').onchange = (e) => {
+      const files = [...(e.target.files || [])];
+      e.target.value = '';
+      if (files.length) this.loadXml(files);
+    };
     $('viewTree').onclick = (e) => {
+      const rm = e.target.closest('[data-xmlremove]');
+      if (rm) { e.stopPropagation(); this.removeXml(Number(rm.dataset.xmlremove)); return; }
       const f = e.target.closest('[data-folder]');
       if (f) {
         const k = f.dataset.folder;
@@ -48,20 +67,33 @@ export class ViewsScreen {
         return;
       }
       const v = e.target.closest('[data-view]');
-      if (v) this.open(Number(v.dataset.view), false);
+      if (v) this.open(vid(v.dataset.view), false);
     };
-    // the NWD's own viewpoints cannot be changed in it: a copy in Review can be renamed, changed and deleted
+    // the NWD's own viewpoints cannot be changed in it, nor those of a loaded XML file: a copy in Review can be
+    // renamed, changed, commented on and deleted
     $('viewTree').addEventListener('contextmenu', (e) => {
+      const xf = e.target.closest('[data-xmlfile]');
+      if (xf) {
+        const file = this.xmlFiles.find((f) => f.no === Number(xf.dataset.xmlfile));
+        if (!file) return;
+        showMenu(e, [
+          { label: 'Copy all to Review', hint: 'to reply, change or export them again', disabled: !file.views.length, run: () => this.copyAllToReview?.(file.views, file.name) },
+          { label: 'Remove from the list', hint: 'load the file again to bring it back', run: () => this.removeXml(file.no) },
+        ], file.name);
+        return;
+      }
       const li = e.target.closest('[data-view]');
       if (!li) return;
-      const id = Number(li.dataset.view);
+      const id = vid(li.dataset.view);
       const name = li.getAttribute('title') || 'Viewpoint';
+      const x = this.xmlViews.get(id);
       showMenu(e, [
         { label: 'Go to view', run: () => this.open(id, false) },
-        { label: 'Edit a copy in Review', hint: 'rename, change, comment, mark up or delete it there', run: async () => { await this.open(id, false); this.toReview?.(); } },
+        { label: 'Edit a copy in Review', hint: x ? 'with its comments: reply, change or mark it up there' : 'rename, change, comment, mark up or delete it there', run: async () => { await this.open(id, false); this.toReview?.(); } },
         { label: 'Copy name', run: () => navigator.clipboard.writeText(name).then(() => this.toast('Name copied'), () => this.toast('Could not copy')) },
         '-',
-        { label: 'The NWD\'s own viewpoints are read-only', hint: 'Navisworks keeps them in the file', disabled: true, run: () => {} },
+        x ? { label: `From ${x.file.name}, loaded ${date(x.file.added)}`, hint: 'read-only, as received', disabled: true, run: () => {} }
+          : { label: 'The NWD\'s own viewpoints are read-only', hint: 'Navisworks keeps them in the file', disabled: true, run: () => {} },
       ], name);
     });
     // the viewpoint's section planes to start with; they can be moved, or a box used instead
@@ -97,7 +129,12 @@ export class ViewsScreen {
   /** Called when a file has been opened. */
   async reset(count) {
     this.loaded = false;
+    this.listing = null;
     this.tree = [];
+    this.nwdTree = [];
+    this.nwdCount = 0;
+    this.xmlFiles = [];
+    this.xmlViews.clear();
     this.order = [];
     this.cache.clear();
     this.current = null;
@@ -146,16 +183,8 @@ export class ViewsScreen {
     this.afterViewer?.resize();
     if (!this.loaded) {
       this.loaded = true;
-      const data = await api.getJson('/api/views');
-      this.tree = data.items;
-      const warn = $('viewsWarn');
-      warn.hidden = !data.warning;
-      warn.innerHTML = data.warning
-        ? `<b>⚠ This file's viewpoint list may be incomplete</b>${esc(data.warning)} Check Navisworks for the missing viewpoints, and please report the file.`
-        : '';
-      $('viewsEmpty').hidden = data.count > 0;
-      $('viewsEmpty').textContent = data.warning ? 'The saved viewpoints in this file could not be read.' : 'This file has no saved viewpoints.';
-      this.renderTree();
+      this.listing = this.list();
+      await this.listing;
       const r = this.pendingRestore;
       this.pendingRestore = null;
       if (r && this.order.includes(r.id)) await this.restoreNow(r);
@@ -170,6 +199,137 @@ export class ViewsScreen {
       this.syncAfter();
     }
   }
+
+  /** The NWD's own viewpoints and the XML files loaded for it. */
+  async list() {
+    const [data, xml] = await Promise.all([
+      api.getJson('/api/views'),
+      api.getJson('/api/viewxml').catch(() => ({ files: [] })),
+    ]);
+    this.nwdTree = data.items;
+    this.nwdCount = data.count;
+    this.xmlFiles = xml.files || [];
+    const warn = $('viewsWarn');
+    warn.hidden = !data.warning;
+    warn.innerHTML = data.warning
+      ? `<b>⚠ This file's viewpoint list may be incomplete</b>${esc(data.warning)} Check Navisworks for the missing viewpoints, and please report the file.`
+      : '';
+    this.nwdWarning = data.warning;
+    this.buildTree();
+    this.renderTree();
+  }
+
+  /** The tree shown: the loaded XML files first (each a folder of its own), then the NWD's own viewpoints. */
+  buildTree() {
+    this.xmlViews.clear();
+    const xml = this.xmlFiles.map((file) => {
+      const root = { type: 'folder', name: file.name, key: `\u0002${file.no}`, xml: file, children: [] };
+      file.views.forEach((v, i) => {
+        const id = `x${file.no}:${i}`;
+        this.xmlViews.set(id, { file, view: v, index: i });
+        let at = root;
+        for (const name of (v.folder || '').split(' / ').map((f) => f.trim()).filter(Boolean)) {
+          let next = at.children.find((c) => c.type === 'folder' && c.name === name);
+          if (!next) { next = { type: 'folder', name, children: [] }; at.children.push(next); }
+          at = next;
+        }
+        const notes = v.redlines.filter((r) => r.kind === 'text' && r.text?.trim()).map((r) => r.text.trim());
+        const sections = v.section ? (v.section.mode === 'box' ? 1 : v.section.planes.filter((p) => p.enabled !== false).length) : 0;
+        at.children.push({
+          type: 'view', id, name: v.name, markups: v.redlines.length, comments: v.comments.length, sections,
+          note: v.comments[v.comments.length - 1]?.body || notes[0] || '',
+          search: [...v.comments.map((c) => `${c.author} ${c.body} ${STATUS[c.status] || ''}`), ...notes].join(' '),
+        });
+      });
+      return root;
+    });
+    const nwd = this.nwdTree.length ? this.nwdTree : [{ type: 'none', name: this.nwdWarning ? 'The saved viewpoints in this file could not be read.' : 'None' }];
+    this.tree = xml.length ? [{ type: 'head', name: 'Loaded XML files' }, ...xml, { type: 'head', name: 'Saved in the NWD' }, ...nwd] : this.nwdTree;
+    const any = this.nwdCount > 0 || xml.length > 0;
+    $('viewsEmpty').hidden = any;
+    $('viewsEmpty').textContent = this.nwdWarning ? 'The saved viewpoints in this file could not be read.' : 'This file has no saved viewpoints. Use Load XML to read viewpoints and comments sent as XML.';
+  }
+
+  /** Read viewpoints XML files (chosen or dropped) next to the NWD's own, and keep them for this NWD. */
+  async loadXml(files) {
+    if (!this.loaded) await this.show();
+    else await this.listing;
+    let first = null;
+    for (const f of files) {
+      if (!/\.xml$/i.test(f.name)) { this.toast(`${f.name} is not an XML file.`, 5000); continue; }
+      try {
+        const text = await api.readXmlText(f);
+        const data = await api.postText(`/api/viewxml?name=${encodeURIComponent(f.name)}`, text);
+        const file = data.file;
+        const at = this.xmlFiles.findIndex((x) => x.no === file.no);
+        if (at >= 0) this.xmlFiles[at] = file; else this.xmlFiles.push(file);
+        // drop what was cached of an earlier copy of this file
+        for (const k of [...this.cache.keys()]) if (String(k).startsWith(`x${file.no}:`)) this.cache.delete(k);
+        this.collapsed.delete(`\u0002${file.no}`);
+        const comments = file.views.reduce((n, v) => n + v.comments.length, 0);
+        this.toast(`${data.replaced ? 'Loaded the new copy of' : 'Loaded'} ${file.name}: ${file.views.length} viewpoint${file.views.length === 1 ? '' : 's'}, ${comments} comment${comments === 1 ? '' : 's'}`, 5000);
+        first ??= file;
+      } catch (e) {
+        this.toast(`${f.name}: ${e.message}`, 7000);
+      }
+    }
+    if (!first) return;
+    this.buildTree();
+    $('viewSearch').value = '';
+    this.renderTree();
+    if (this.current && this.xmlViews.has(this.current.id)) this.current = null;
+    await this.open(`x${first.no}:0`);
+  }
+
+  /** Take a loaded XML file out of the list (it is no longer kept for this NWD). */
+  async removeXml(no) {
+    const file = this.xmlFiles.find((f) => f.no === no);
+    if (!file) return;
+    try {
+      await api.postJson(`/api/viewxml/${no}/remove`, {});
+    } catch (e) { this.toast(e.message, 5000); return; }
+    this.xmlFiles = this.xmlFiles.filter((f) => f.no !== no);
+    for (const k of [...this.cache.keys()]) if (String(k).startsWith(`x${no}:`)) this.cache.delete(k);
+    const wasShown = this.current && String(this.current.id).startsWith(`x${no}:`);
+    this.buildTree();
+    this.renderTree();
+    this.toast(`Removed ${file.name} from the list. Load it again to bring it back.`, 5000);
+    if (wasShown) {
+      this.current = null;
+      if (this.order.length) await this.open(this.order[0], false);
+      else {
+        this.loader?.stop();
+        this.viewer?.clear();
+        this.viewer?.render();
+        $('markupLayer').replaceChildren();
+        $('viewInfo').innerHTML = '<p class="muted pad">Choose a viewpoint.</p>';
+      }
+    }
+  }
+
+  /** A loaded XML file's viewpoint in the form the screen shows the NWD's own. */
+  xmlDetail(id) {
+    const x = this.xmlViews.get(id);
+    if (!x) return null;
+    const { file, view: v } = x;
+    const c = v.camera;
+    const sec = v.section || null;
+    return {
+      id,
+      name: v.name,
+      folders: [file.name, ...(v.folder || '').split(' / ').map((f) => f.trim()).filter(Boolean)],
+      camera: { position: c.position, direction: c.direction, up: c.up, orthographic: c.orthographic, fov: c.fov, height: c.height, aspect: c.aspect },
+      planes: sec?.mode === 'planes' ? sec.planes.filter((p) => p.enabled !== false).map((p) => [...p.point, ...p.normal]) : [],
+      section: sec,
+      redlines: v.redlines.map((r) => ({ kind: r.kind, points: r.points, text: r.text, color: r.color, thickness: r.thickness })),
+      notes: v.redlines.filter((r) => r.kind === 'text' && r.text?.trim() && !/^Tag \d*$/.test(r.text.trim())).map((r) => r.text.trim()),
+      comments: v.comments.map((cm) => ({ author: cm.author, body: cm.body, time: cm.time, status: cm.status })),
+      xml: { no: file.no, name: file.name, added: file.added },
+    };
+  }
+
+  /** The section the viewpoint was saved with, as the section tool takes it. */
+  savedSection(v) { return v.section !== undefined ? v.section : planesSection(v.planes); }
 
   /** The viewpoint shown, and the camera when it was moved (for a progress file). */
   state() {
@@ -296,11 +456,28 @@ export class ViewsScreen {
     const q = $('viewSearch').value.trim().toLowerCase();
     const order = [];
     const html = [];
-    const match = (v, path) => !q || [v.name, v.note, ...path].join(' ').toLowerCase().includes(q);
-    const count = (items, path) => items.reduce((n, it) => n + (it.type === 'folder' ? count(it.children, [...path, it.name]) : (match(it, path) ? 1 : 0)), 0);
+    const match = (v, path) => !q || [v.name, v.note, v.search || '', ...path].join(' ').toLowerCase().includes(q);
+    const count = (items, path) => items.reduce((n, it) => n + (it.type === 'folder' ? count(it.children, [...path, it.name]) : (it.type === 'view' && match(it, path) ? 1 : 0)), 0);
     const walk = (items, path, depth) => {
       for (const it of items) {
-        if (it.type === 'folder') {
+        if (it.type === 'head') {
+          html.push(`<li class="vt-head">${esc(it.name)}</li>`);
+        } else if (it.type === 'none') {
+          if (!q) html.push(`<li class="vt-none" style="padding-left:${20 + depth * 14}px">${esc(it.name)}</li>`);
+        } else if (it.type === 'folder' && it.xml) {
+          // a loaded XML file: its own folder, which can be taken out of the list
+          const f = it.xml;
+          const inner = [...path, it.name];
+          const n = count(it.children, inner);
+          if (q && !n) continue;
+          const key = it.key;
+          const closed = this.collapsed.has(key) && !q;
+          html.push(`<li class="vt-folder vt-xml" data-folder="${esc(key)}" data-xmlfile="${f.no}" style="padding-left:${6 + depth * 14}px" title="${esc(f.name)}, loaded ${esc(date(f.added))}. Right-click to copy all to Review or remove it.">
+            <span class="caret">${closed ? '▸' : '▾'}</span><span class="vt-fname">📄 ${esc(it.name)} <span class="muted">(${n})</span></span>
+            <button class="vt-remove" data-xmlremove="${f.no}" title="Remove ${esc(f.name)} from the list (load it again to bring it back)" aria-label="Remove ${esc(f.name)}">×</button></li>`);
+          if (f.error && !q) html.push(`<li class="vt-xml-error" style="padding-left:${20 + depth * 14}px">⚠ ${esc(f.error)}</li>`);
+          if (!closed) walk(it.children, inner, depth + 1);
+        } else if (it.type === 'folder') {
           const inner = [...path, it.name];
           const n = count(it.children, inner);
           if (q && !n) continue;
@@ -329,21 +506,25 @@ export class ViewsScreen {
   async open(id, scroll = true) {
     const token = ++this.openToken;
     let v = this.cache.get(id);
-    if (!v) {
+    if (!v && typeof id === 'string') {
+      v = this.xmlDetail(id);
+      if (!v) return;
+      this.cache.set(id, v);
+    } else if (!v) {
       try { v = await api.getJson(`/api/views/${id}`); } catch (e) { this.toast(e.message, 5000); return; }
       this.cache.set(id, v);
     }
     if (token !== this.openToken) return;
     this.current = v;
     for (const li of document.querySelectorAll('#viewTree .vt-view')) {
-      const on = Number(li.dataset.view) === id;
+      const on = vid(li.dataset.view) === id;
       li.classList.toggle('selected', on);
       if (on && scroll) li.scrollIntoView({ block: 'nearest' });
     }
     this.renderInfo();
     this.viewer.clear();
     this.applySaved();
-    this.section.set(planesSection(v.planes));
+    this.section.set(this.savedSection(v));
     this.pivotSet = false;
     $('viewStatus').textContent = '';
     this.syncAfter();
@@ -361,7 +542,7 @@ export class ViewsScreen {
   backToSaved() {
     if (!this.current) return;
     this.applySaved();
-    this.section.set(planesSection(this.current.planes));
+    this.section.set(this.savedSection(this.current));
     this.pivotSet = false;
     this.loader.load({ quick: false });
     if (this.afterLoader?.active) this.afterLoader.load({ quick: false });
@@ -381,19 +562,23 @@ export class ViewsScreen {
   renderInfo() {
     const v = this.current;
     const cam = v.camera;
-    const kind = cam.orthographic ? `Orthographic, ${cam.height.toFixed(1)} m tall` : `Perspective, ${(cam.fov * 180 / Math.PI).toFixed(0)}° view`;
-    let html = `<div class="vi-head"><div class="muted small">${esc(v.folders.join(' › ') || 'Viewpoints')}</div><h3>${esc(v.name)}</h3></div>`;
+    // heights are in the file's units, as the cameras are
+    const kind = cam.orthographic ? `Orthographic, ${(cam.height / (this.doc()?.unitsPerMetre || 1)).toFixed(1)} m tall` : `Perspective, ${(cam.fov * 180 / Math.PI).toFixed(0)}° view`;
+    let html = `<div class="vi-head"><div class="muted small">${esc(v.folders.join(' › ') || 'Viewpoints')}</div><h3>${esc(v.name)}</h3>
+      ${v.xml ? `<div class="muted small vi-source">📄 From <b>${esc(v.xml.name)}</b>, loaded ${esc(date(v.xml.added))}</div>` : ''}</div>`;
     if (v.notes.length) {
       html += `<div class="section-title">Markup notes</div><ul class="comments">${v.notes.map((n) => `<li>${esc(n).replace(/\r?\n/g, '<br>')}</li>`).join('')}</ul>`;
     }
     if (v.comments.length) {
-      html += `<div class="section-title">Comments</div><ul class="comments">${v.comments.map((c) =>
-        `<li><b>${esc(c.author)}</b> <span class="muted small">${date(c.time)}</span><br>${esc(c.body)}</li>`).join('')}</ul>`;
+      html += `<div class="section-title">Comments</div><ul class="comments">${v.comments.map((c) => {
+        const st = STATUS[c.status] ? c.status : null;
+        return `<li${st ? ` class="st-border-${st}"` : ''}><b>${esc(c.author)}</b>${st ? `<span class="vi-status st-${st}">${STATUS[st]}</span>` : ''} <span class="muted small">${date(c.time)}</span><br>${esc(c.body).replace(/\r?\n/g, '<br>')}</li>`;
+      }).join('')}</ul>`;
     }
     if (!v.notes.length && !v.comments.length) html += '<p class="muted pad">No comments or markup notes on this viewpoint.</p>';
     html += `<dl class="kv">
       <dt>Camera</dt><dd>${kind}</dd>
-      <dt>Section</dt><dd>${v.planes.length ? `${v.planes.length} section plane${v.planes.length > 1 ? 's' : ''}` : 'None'}</dd>
+      <dt>Section</dt><dd>${v.section?.mode === 'box' ? 'Section box' : v.planes.length ? `${v.planes.length} section plane${v.planes.length > 1 ? 's' : ''}` : 'None'}</dd>
       <dt>Markups</dt><dd>${v.redlines.length || 'None'}</dd></dl>`;
     $('viewInfo').innerHTML = html;
   }

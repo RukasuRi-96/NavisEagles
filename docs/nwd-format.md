@@ -249,5 +249,10 @@ and *Import Viewpoints* use, whose schema Autodesk ships with Navisworks (`nw-ex
   Navisworks Manage 2027 as a single arc. NavisEagles now writes about 16 arcs round the box, each
   bulging outwards. The points are assumed to be in the same camera-plane coordinates as the markups in the NWD
   (see Saved viewpoints); no example exported by Navisworks with markups has been checked yet.
+- Reading (Review › *Import XML*, and *Load XML* in Viewpoints) takes any text encoding (UTF-8 as Navisworks writes
+  it, UTF-16, or a single-byte encoding the declaration names) and ignores a namespace another tool may have added.
+  Comment statuses are `new`, `active`, `approved` and `resolved`. A view with no `guid` gets one made from its
+  position in the file, its name, folders and camera, so reading the same file again gives the same viewpoints.
+  Clash test (`batchtest`) and selection set XML hold no viewpoints and are refused with a message saying so.
 - The unit tests check the export's structure. During development it was also validated against the full schema,
   which is Autodesk's and isn't kept in this repository.

@@ -4,6 +4,20 @@ Each section below is shown in the program's **Update** window, so keep it short
 A release is published by pushing a tag such as `v0.2.0`; the section with that version number becomes its notes,
 followed by the sections of any versions since the last published release.
 
+## 0.14.0
+
+### Read comments sent as viewpoints XML
+- **Viewpoints › ＋ Load XML…** reads a viewpoints XML next to the NWD's own viewpoints. That's the file Navisworks writes from *Saved Viewpoints* (right-click › *Export Viewpoints*), or one exported from Review. You can also drop the file on the window.
+- Each file is listed at the top in a folder of its own, with its folders inside. Its viewpoints open just like the NWD's: camera, section planes or box, markups and the comments with their author, date and status (New, Active, Approved, Resolved). They also show side by side with a newer model.
+- Search also finds comment text and authors.
+- The files are kept for that NWD, so they're there the next time you open it. Loading a file of the same name again replaces it, with its newer comments. **×** on its folder takes it off the list.
+- Right-click a viewpoint › *Edit a copy in Review* brings its comments along, so you can reply and export them back. Right-click the file › *Copy all to Review* adds all of them.
+- A file that isn't viewpoints, such as exported clash tests, says what it is instead of failing silently. Files saved in any text encoding are read correctly.
+- Dropping an XML on Review imports it into the review, as *Import XML* does.
+
+### Also
+- Fixed: an orthographic viewpoint's height showed in feet, labelled metres, on files modelled in feet.
+
 ## 0.13.1
 
 ### Every viewpoint is read

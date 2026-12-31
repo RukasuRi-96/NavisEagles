@@ -211,6 +211,132 @@ public class ReviewTests
         Assert.Throws<InvalidDataException>(() => NavisXml.Read("<exchange><batchtest/></exchange>"u8.ToArray(), 1));
     }
 
+    /// <summary>A small viewpoints XML as Navisworks writes it, in feet, with every kind of markup and comment status.</summary>
+    const string NavisworksFeet = """
+        <?xml version="1.0" encoding="UTF-8" ?>
+        <exchange xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd" units="ft" filename="b.nwd" filepath="C:\y">
+          <viewpoints>
+            <viewfolder name="Round 2" guid="5a0b6f1e-1111-4111-8111-111111111111">
+              <viewfolder name="Level 1">
+                <view name="Plan">
+                  <viewpoint tool="none" render="shaded" lighting="headlight" focal="10" linear="1" angular="0.78">
+                    <camera projection="orthographic" near="1" far="1000" aspect="2" height="32.8084">
+                      <position><pos3f x="3.28084" y="6.56168" z="328.084"/></position>
+                      <rotation><quaternion a="0" b="0" c="0" d="1"/></rotation>
+                    </camera>
+                  </viewpoint>
+                  <clipplaneset linked="0" current="0" mode="box" enabled="1">
+                    <range><box3f><min><pos3f x="0" y="0" z="0"/></min><max><pos3f x="1" y="1" z="1"/></max></box3f></range>
+                    <box><box3f><min><pos3f x="0" y="0" z="0"/></min><max><pos3f x="32.8084" y="65.6168" z="9.84252"/></max></box3f></box>
+                    <box-rotation><rotation><quaternion a="0" b="0" c="0" d="1"/></rotation></box-rotation>
+                  </clipplaneset>
+                  <comments>
+                    <comment id="1" status="new"><user>A</user><body>Move the duct</body><createddate><date year="2026" month="12" day="1" hour="9" minute="0" second="0"/></createddate></comment>
+                    <comment id="2" status="active"><user>B</user><body>Working on it</body></comment>
+                    <comment id="3" status="approved"><user>C</user><body>Agreed</body></comment>
+                    <comment id="4" status="resolved"><user>D</user><body>Done</body></comment>
+                  </comments>
+                  <redlines>
+                    <rlline thickness="2"><colour red="1" green="0" blue="0"/><start><pos2f x="0" y="0"/></start><end><pos2f x="3.28084" y="0"/></end></rlline>
+                    <rlarrow thickness="2"><colour red="0" green="0" blue="1"/><start><pos2f x="0" y="0"/></start><end><pos2f x="0" y="3.28084"/></end></rlarrow>
+                    <rlellipse thickness="2"><colour red="0" green="1" blue="0"/><start><pos2f x="-3.28084" y="-3.28084"/></start><end><pos2f x="3.28084" y="3.28084"/></end></rlellipse>
+                    <rlcloud thickness="3"><colour red="1" green="0" blue="0"/><points><pos2f x="0" y="0"/><pos2f x="3.28084" y="0"/><pos2f x="3.28084" y="3.28084"/><pos2f x="0" y="3.28084"/></points></rlcloud>
+                    <rltext thickness="1"><colour red="0" green="0" blue="0"/><pos><pos2f x="6.56168" y="0"/></pos><text>See detail</text></rltext>
+                    <rltag thickness="1" id="1" commentid="1"><colour red="1" green="0" blue="0"/><pos1><pos2f x="0" y="0"/></pos1><pos2><pos2f x="3.28084" y="3.28084"/></pos2><pos3d><pos3f x="0" y="0" z="0"/></pos3d></rltag>
+                  </redlines>
+                </view>
+              </viewfolder>
+            </viewfolder>
+          </viewpoints>
+        </exchange>
+        """;
+
+    [Fact]
+    public void ReadsEveryMarkupAndCommentStatusOfANavisworksExport()
+    {
+        var v = Assert.Single(NavisXml.Read(NavisworksFeet.Trim(), 1));   // into a file in metres
+        Assert.Equal("Round 2 / Level 1", v.Folder);
+        Assert.Equal([1.0, 2, 100], v.Camera.Position.Select(x => Math.Round(x, 4)).ToArray());
+        Assert.True(v.Camera.Orthographic);
+        Assert.Equal(10, v.Camera.Height, 4);
+        Assert.Equal("box", v.Section!.Mode);
+        Assert.Equal([10.0, 20, 3], v.Section.BoxMax!.Select(x => Math.Round(x, 4)).ToArray());
+        Assert.Equal(["new", "active", "approved", "resolved"], v.Comments.Select(c => c.Status).ToArray());
+        Assert.Equal(["A", "B", "C", "D"], v.Comments.Select(c => c.Author).ToArray());
+        Assert.Equal(new DateTime(2026, 12, 1, 9, 0, 0), v.Comments[0].Time);
+        Assert.Equal(["line", "arrow", "ellipse", "cloud", "text", "text"], v.Redlines.Select(r => r.Kind).ToArray());
+        // an orthographic camera's markups are lengths in its plane: feet to metres too
+        Assert.Equal(1, v.Redlines[0].Points[2], 4);
+        Assert.Equal("#0000ff", v.Redlines[1].Color);
+        Assert.Equal("See detail", v.Redlines[4].Text);
+        Assert.Equal("Tag 1", v.Redlines[5].Text);
+        // no guid: the same id each time the file is read, so loading it again finds the same viewpoints
+        Assert.Equal(v.Id, NavisXml.Read(NavisworksFeet.Trim(), 1)[0].Id);
+    }
+
+    [Fact]
+    public void ReadsXmlInAnyEncodingAndWithANamespace()
+    {
+        string xml = NavisworksFeet.Trim().Replace("Move the duct", "Déplacer la gaine");
+        var utf16 = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(xml.Replace("UTF-8", "UTF-16"))).ToArray();
+        var utf16NoMark = Encoding.Unicode.GetBytes(xml.Replace("UTF-8", "UTF-16"));
+        var utf8Mark = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(xml)).ToArray();
+        var latin1 = Encoding.Latin1.GetBytes(xml.Replace("UTF-8", "ISO-8859-1"));
+        foreach (var bytes in new[] { utf16, utf16NoMark, utf8Mark, latin1 })
+            Assert.Equal("Déplacer la gaine", Assert.Single(NavisXml.Read(bytes, 1)).Comments[0].Body);
+        // the encoding named in the declaration is not used again on text already read
+        Assert.Single(NavisXml.Read(xml.Replace("UTF-8", "UTF-16"), 1));
+        // a namespace added by a tool the file passed through
+        Assert.Single(NavisXml.Read(xml.Replace("<exchange ", "<exchange xmlns=\"urn:x\" "), 1));
+    }
+
+    [Fact]
+    public void SaysWhatAnXmlFileHoldsWhenItHasNoViewpoints()
+    {
+        string Why(string xml) => Assert.Throws<InvalidDataException>(() => NavisXml.Read(xml, 1)).Message;
+        Assert.Contains("clash tests", Why("<exchange><batchtest name=\"t\"/></exchange>"));
+        Assert.Contains("selection sets", Why("<exchange><selectionsets/></exchange>"));
+        Assert.Contains("BCF", Why("<Markup/>"));
+        Assert.Contains("Export Viewpoints", Why("<other/>"));
+        Assert.Contains("not a valid XML", Why("not xml"));
+    }
+
+    [Fact]
+    public void KeepsTheXmlFilesLoadedForEachNwd()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cv-xml-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string a = Path.Combine(dir, "a", "Block 2.nwd"), b = Path.Combine(dir, "b", "Block 2.nwd");
+            var store = new LoadedXmlStore(dir);
+            var first = store.Add(a, "round 1.xml", "<exchange/>", out bool r1);
+            var second = store.Add(a, "round 2.xml", "<exchange/>", out _);
+            Assert.False(r1);
+            Assert.Equal((1, 2), (first.No, second.No));
+            // the same name again replaces it (updated comments) and keeps its number
+            var again = store.Add(a, "ROUND 1.xml", "<exchange><viewpoints/></exchange>", out bool r2);
+            Assert.True(r2);
+            Assert.Equal(1, again.No);
+            var list = new LoadedXmlStore(dir).Load(Path.Combine(dir, "A", "block 2.NWD"));   // kept, whatever the case of the path
+            Assert.Equal(["ROUND 1.xml", "round 2.xml"], list.Files.Select(f => f.Name).ToArray());
+            Assert.Contains("viewpoints", list.Files[0].Xml);
+            Assert.Empty(store.Load(b).Files);   // same name, another folder
+            Assert.True(store.Remove(a, 1));
+            Assert.False(store.Remove(a, 1));
+            // a number is never used twice, so a viewpoint id kept in a progress file cannot point at another file
+            Assert.Equal(3, store.Add(a, "round 3.xml", "<exchange/>", out _).No);
+            Assert.Equal(["round 2.xml", "round 3.xml"], store.Load(a).Files.Select(f => f.Name).ToArray());
+            // with no settings folder, kept while the program runs
+            var mem = new LoadedXmlStore(null);
+            mem.Add(a, "x.xml", "<exchange/>", out _);
+            Assert.Single(mem.Load(a).Files);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public void KeepsEachFilesReviewApart()
     {

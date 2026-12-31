@@ -892,7 +892,13 @@ function initViewer() {
     beforeName: () => state.doc?.name || '',
     conflict: () => pollCompare(),
   };
-  views = new ViewsScreen({ toast, compare: compareHooks, doc: () => state.doc, toReview: () => commentOnViewpoint().catch((e) => toast(e.message, 5000)) });
+  views = new ViewsScreen({
+    toast, compare: compareHooks, doc: () => state.doc,
+    toReview: () => commentOnViewpoint().catch((e) => toast(e.message, 5000)),
+    copyAllToReview: (list, name) => {
+      review.importViews(list, name).then(() => setScreen('review')).catch((e) => toast(e.message, 5000));
+    },
+  });
   review = new ReviewScreen({ toast, toggleFull, compare: compareHooks, onCount: (n) => { $('reviewCount').textContent = n ? String(n) : ''; } });
   updateModeButtons();
   viewer.on('render', renderLabels);
@@ -982,12 +988,15 @@ async function commentOnViewpoint() {
   const moved = views.moved;
   await review.showDraft({
     name: v.name,
-    folder: (v.folders || []).join(' / '),
-    source: `the viewpoint "${v.name}" of the NWD`,
+    // a loaded XML file's viewpoint keeps its folders in that file, not the file's name
+    folder: (v.xml ? v.folders.slice(1) : v.folders || []).join(' / '),
+    source: v.xml ? `the viewpoint "${v.name}" of ${v.xml.name}` : `the viewpoint "${v.name}" of the NWD`,
     camera: moved ? reviewCamera(views.viewer) : { ...v.camera },
     section: views.section.capture(),
     // the markups only fit the saved camera
     redlines: moved ? [] : v.redlines.map((r) => ({ kind: r.kind, points: r.points.slice(), text: r.text, color: r.color, thickness: r.thickness })),
+    // a loaded XML file's comments come along, to reply to them (an NWD's own have no status that is known)
+    comments: v.xml ? v.comments.map((c) => ({ author: c.author, body: c.body, status: c.status || 'new', time: c.time })) : [],
   });
   setScreen('review');
   toast('Look around if you like, then save the view, draw a markup or write a comment to keep it.', 5000);
@@ -2365,6 +2374,16 @@ function bind() {
     if (!files?.length) return;
     const ecv = [...files].find((f) => f.name.toLowerCase().endsWith(progress.EXTENSION));
     if (ecv) { openProgress(ecv); return; }
+    // viewpoints XML (comments sent by others, or exported from Review): read in Viewpoints, or added to the
+    // review when dropped on Review
+    const xmls = [...files].filter((f) => /\.xml$/i.test(f.name));
+    if (xmls.length) {
+      if (!state.doc) { toast('Open the NWD first, then drop the viewpoints XML on it.', 5000); return; }
+      if (state.screen === 'review') { for (const f of xmls) review.importXml(f); return; }
+      setScreen('views');
+      views.loadXml(xmls).catch((err) => toast(err.message, 5000));
+      return;
+    }
     if (after) {
       if (!api.sendDroppedAfter(files)) toast('Use Newer model at the top to choose the file.');
       return;

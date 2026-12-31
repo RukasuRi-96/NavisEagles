@@ -89,6 +89,7 @@ A 330 MB NWD with 94 tests and 531 clashes opens in about 3 seconds.
 - The **Viewpoints** tab lists the viewpoints saved in the NWD, in their folders. Search finds names and markup text.
 - Opening one shows its camera, section planes and markups as Navisworks shows them; text markups and comments are also listed on the right.
 - Drag to look around: the markups hide, as in Navisworks, and **V** (or *Saved view*) goes back. **↑ / ↓** move between viewpoints and **M** turns markups on or off.
+- **＋ Load XML…** reads comments sent as a viewpoints XML: the file Navisworks writes from *Saved Viewpoints* (right-click › *Export Viewpoints*), or one exported from Review. You can also drop it on the window. Each file is listed at the top in a folder of its own, and its viewpoints open like the NWD's, with their section planes or box, markups and comments (author, date and status). The files are kept for that NWD until you take them off with **×**. Loading a file of the same name again replaces it. Right-click a viewpoint › *Edit a copy in Review* to reply to its comments, or the file › *Copy all to Review*.
 
 ### Commenting on a model (Review)
 

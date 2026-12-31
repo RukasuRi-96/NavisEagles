@@ -135,6 +135,7 @@ public sealed partial class ViewerApi : IDisposable
             if (seg[1] == "update") return Update(method, seg.Length > 2 ? seg[2] : "");
             if (seg[1] == "compare") return Compare(method, seg, body);
             if (seg[1] == "review") return Review(method, seg, body);
+            if (seg[1] == "viewxml") return ViewXml(method, seg, query, body);
             if (seg[1] == "append") return Append(method, seg, body);
             if (seg[1] == "exists" && method == "POST")   // is the NWD of a progress file still where it was saved?
             {

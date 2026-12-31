@@ -155,15 +155,17 @@ public sealed class ReviewStore(string? folder)
     readonly object gate = new();
 
     /// <summary>The file a review of this NWD is kept in: its name and a hash of its full path.</summary>
-    public string? FileFor(string nwdPath)
+    public string? FileFor(string nwdPath) => folder == null ? null : PathFor(folder, nwdPath, ".json");
+
+    /// <summary>A file kept for this NWD in the settings folder: its name and a hash of its full path, then <paramref name="ending"/>.</summary>
+    internal static string PathFor(string folder, string nwdPath, string ending)
     {
-        if (folder == null) return null;
         string full = Path.GetFullPath(nwdPath).ToLowerInvariant();
         string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(full)))[..10].ToLowerInvariant();
         // Windows paths: the same file whatever the case of its letters
         string stem = new string(Path.GetFileNameWithoutExtension(full).Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
         if (stem.Length > 60) stem = stem[..60];
-        return Path.Combine(folder, "reviews", $"{stem}-{hash}.json");
+        return Path.Combine(folder, "reviews", $"{stem}-{hash}{ending}");
     }
 
     public ReviewFile Load(string nwdPath)

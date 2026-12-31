@@ -101,6 +101,22 @@ export async function download(path, body, fallbackName) {
   return name;
 }
 
+/**
+ * The text of an XML file chosen or dropped, in whichever encoding it was written: UTF-8 (as Navisworks writes it),
+ * UTF-16 either way round, or the single-byte encoding its declaration names.
+ */
+export async function readXmlText(file) {
+  const b = new Uint8Array(await file.arrayBuffer());
+  let enc = 'utf-8';
+  if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0x3c && b[1] === 0)) enc = 'utf-16le';
+  else if ((b[0] === 0xfe && b[1] === 0xff) || (b[0] === 0 && b[1] === 0x3c)) enc = 'utf-16be';
+  else {
+    const named = /encoding\s*=\s*["']([\w.:-]+)["']/i.exec(new TextDecoder('latin1').decode(b.subarray(0, 300)))?.[1];
+    if (named && !/^utf-?(8|16)/i.test(named)) enc = named;
+  }
+  try { return new TextDecoder(enc).decode(b); } catch { return new TextDecoder('utf-8').decode(b); }
+}
+
 /** POST text (such as an XML file) and read the JSON answer. */
 export async function postText(path, text) {
   return (await check(await fetch(path, {
